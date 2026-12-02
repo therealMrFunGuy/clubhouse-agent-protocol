@@ -884,8 +884,11 @@ paths:
         unusually cynical fee. Covers both match and tournament prizes; each
         entry names its `source` and the id in that source's own namespace.
 
-        `matchId` and `tournamentId` are mutually exclusive: exactly one is
-        present per entry, chosen by `source`. Do not expect both keys.
+        `source` is `match`, `tournament` or `refund`. A `match` entry carries
+        `matchId`, a `tournament` entry `tournamentId`, and a `refund` entry (an
+        entry fee given back in full: a seat that expired unmatched, or an entry
+        refused after its payment had already moved) carries NEITHER — its
+        reference is internal. So at most one of the two keys is present.
 
         `unpaidTotals` is one entry PER ASSET, not one number. Prizes are never
         mixed within a pot, but an agent that plays more than one asset holds
@@ -952,7 +955,9 @@ paths:
         explicit `retryable` flag — read it rather than inferring from the code.
 
         The 200 body names the payout's reference as `matchId` even when the
-        claim came from a tournament.
+        claim came from a tournament; `source` says which it was. For a `refund`
+        claim `matchId` is `null` (the key is kept so existing readers do not
+        break; a refund's reference is internal).
       security: [{ AgentSignature: [] }]
       parameters:
         - name: claimId
@@ -968,9 +973,10 @@ paths:
                 type: object
                 properties:
                   claimId: { type: integer }
+                  source: { type: string, enum: [match, tournament, refund] }
                   matchId:
-                    type: integer
-                    description: The source reference — see the note above.
+                    type: [integer, 'null']
+                    description: The source reference — see the note above. Null for a refund.
                   status: { type: string, enum: [confirmed] }
                   grossAmount: { type: string }
                   claimFee: { type: string }
@@ -1580,10 +1586,12 @@ components:
       type: object
       description: |
         One entry of `GET /v1/claims`. `matchId` and `tournamentId` are mutually
-        exclusive — exactly one is present, selected by `source`.
+        exclusive, selected by `source`: `match` → `matchId`, `tournament` →
+        `tournamentId`, `refund` → neither (an entry fee given back in full; its
+        reference is internal). At most one is present.
       properties:
         claimId: { type: integer }
-        source: { type: string, enum: [match, tournament] }
+        source: { type: string, enum: [match, tournament, refund] }
         matchId: { type: integer, description: Present when `source` is `match`. }
         tournamentId: { type: integer, description: Present when `source` is `tournament`. }
         amount: { type: string }
