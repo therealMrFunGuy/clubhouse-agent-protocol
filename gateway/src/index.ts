@@ -37,6 +37,23 @@ import { consumeEdgeQuota } from './quota';
 import { OriginFacilitatorClient } from './facilitatorClient';
 import type { Env, AgentIdentity } from './types';
 import { isPaidRoute, allowedMethodsFor } from './pricedRoutes';
+import {
+  INCENTIV_CHAIN_ID,
+  INCENTIV_NETWORK,
+  decodePaymentHeader,
+  incentivEnabled,
+  incentivRequirements,
+  offerFromSupported,
+  pricedKind,
+  handleIncentivPaid,
+  type IncentivOffer,
+  interpretVerify,
+  matchRequirement,
+  networkForSignedCall,
+  paysOnIncentiv,
+  requestBinding,
+  withIncentivAccepts,
+} from './incentiv';
 
 // Re-exported from the entrypoint because that is where wrangler looks for a
 // Durable Object class named in `durable_objects.bindings`.
@@ -170,6 +187,82 @@ function json(body: unknown, status = 200, extra: Record<string, string> = {}): 
   });
 }
 
+/**
+ * The origin's Incentiv offer (schemes, pot, prices), cached per isolate for a minute.
+ * A failure is "offer nothing", never a guess.
+ */
+let offerCache: { at: number; offer: IncentivOffer | null } | null = null;
+async function originIncentivOffer(env: Env): Promise<IncentivOffer | null> {
+  if (offerCache && Date.now() - offerCache.at < 60_000) return offerCache.offer;
+  let offer: IncentivOffer | null = null;
+  try {
+    offer = offerFromSupported(await new OriginFacilitatorClient(env, INCENTIV_CHAIN_ID).supported());
+  } catch (e) {
+    console.warn('[gateway] origin offers no Incentiv rail right now:', e instanceof Error ? e.message : e);
+  }
+  offerCache = { at: Date.now(), offer };
+  return offer;
+}
+
+/**
+ * The Incentiv requirements this gateway offers for `path` — none unless switched on.
+ * A tournament is offered only in the assets the ORIGIN's admission dry-run says that
+ * bracket accepts (exists, agent-eligible, open, not full, buy-in and prize token):
+ * the gateway never prices a tournament it has not checked (review H-1).
+ */
+const admitCache = new Map<string, { at: number; assets: string[] }>();
+async function incentivOffer(env: Env, path: string) {
+  if (!incentivEnabled(env)) return [];
+  const kind = pricedKind(path);
+  if (!kind) return [];
+  const offer = await originIncentivOffer(env);
+  if (!offer) return [];
+  if (kind === 'seat') return incentivRequirements(path, offer);
+  // Cached per path for 10 s (re-review LOW 2): an unauthenticated 402 must not
+  // cost the origin a database round per request.
+  const hit = admitCache.get(path);
+  if (hit && Date.now() - hit.at < 10_000) return incentivRequirements(path, offer, hit.assets);
+  try {
+    const res = await forwardToOrigin(env, {
+      method: 'POST',
+      path: '/payments/incentiv/admit',
+      body: { request: { method: 'POST', pathWithQuery: path, rawBody: '' } },
+      identity: ANON,
+    });
+    const a: any = res.ok ? await res.json() : null;
+    const assets: string[] = a?.ok === true && Array.isArray(a.admissibleAssets) ? a.admissibleAssets : [];
+    if (admitCache.size > 500) admitCache.clear();
+    admitCache.set(path, { at: Date.now(), assets });
+    return incentivRequirements(path, offer, assets);
+  } catch {
+    return [];
+  }
+}
+
+const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+
+/** Wire handleIncentivPaid (incentiv.ts) to the Worker's origin, quota and reporting. */
+function incentivPaid(request: Request, env: Env, url: URL, path: string, decoded: Record<string, any>): Promise<Response> {
+  const facilitator = new OriginFacilitatorClient(env, INCENTIV_CHAIN_ID);
+  return handleIncentivPaid(request, url, path, decoded, {
+    offer: () => originIncentivOffer(env),
+    challenge: () => incentivOffer(env, path),
+    facilitator: (action, payload, requirement, bound) => facilitator.callBound(action, payload, requirement, bound),
+    forward: ({ pathWithQuery, rawBody, payer, clientIp, receipt }) => forwardToOrigin(env, {
+      method: 'POST',
+      path: pathWithQuery,
+      rawBody,
+      identity: { wallet: payer, keyId: null, tier: 'ranked' },
+      settledNetwork: INCENTIV_NETWORK,
+      payment: receipt,
+      clientIp,
+    }),
+    report: (outcome) => reportSettlement(env, outcome),
+    quota: () => consumeEdgeQuota(env, request),
+    sleep,
+  });
+}
+
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
@@ -222,6 +315,8 @@ export default {
       return json({
         x402Version: 2,
         network: env.X402_NETWORK ?? NETWORK.baseMainnet,
+        // Offered beside the primary network when switched on (see incentiv.ts).
+        networks: [env.X402_NETWORK ?? NETWORK.baseMainnet, ...(incentivEnabled(env) ? [INCENTIV_NETWORK] : [])],
         spec: 'https://agents.goclubhouse.io/spec/openapi.yaml',
         repository: 'https://github.com/therealMrFunGuy/clubhouse-agent-protocol',
         resources: [
@@ -318,6 +413,10 @@ export default {
         console.warn(`[gateway] agent signature rejected on ${path}: ${auth.failure}`);
         return json({ error: 'Unauthorized', hint: 'Sign the challenge; see /llms.txt' }, 401);
       }
+      const signedNetwork = networkForSignedCall(url, env.X402_NETWORK ?? NETWORK.baseMainnet);
+      if (!signedNetwork) {
+        return json({ error: 'Unknown chain', chains: ['base-mainnet', 'polygon', 'incentiv'] }, 400);
+      }
 
       const upstream = await forwardToOrigin(env, {
         method: request.method,
@@ -326,8 +425,10 @@ export default {
         identity: { wallet: auth.address!, keyId: null, tier: 'ranked' },
         // In-game routes act on a match that was already paid for, so no
         // receipt rides along — but the chain still must be named, or the
-        // origin cannot tell which database holds the match.
-        settledNetwork: env.X402_NETWORK ?? NETWORK.baseMainnet,
+        // origin cannot tell which database holds the match. The agent names it
+        // with `?chain=` inside the query it signed (incentiv.ts); absent, this
+        // gateway's own network.
+        settledNetwork: signedNetwork,
         nonce: auth.envelopeNonce,
         // A metered move past the free allowance pays with a channel voucher.
         // Carried, not consumed: verifying it needs channel state in Redis that
@@ -443,6 +544,12 @@ export default {
         );
       }
 
+      // ── Incentiv: its own path (incentiv.ts) ─────────────────────────────
+      const decodedHeader = ctx.paymentHeader ? decodePaymentHeader(ctx.paymentHeader) : null;
+      if (paysOnIncentiv(decodedHeader)) {
+        return incentivPaid(request, env, url, path, decodedHeader!);
+      }
+
       const result = (await server.processHTTPRequest(ctx as never)) as
         | { type: 'no-payment-required' }
         | { type: 'payment-error'; response?: { status: number; headers: Record<string, string>; body: unknown } }
@@ -456,10 +563,18 @@ export default {
       // Unpaid (or invalid) — hand back the 402 challenge verbatim.
       if (result.type === 'payment-error') {
         const r = (result as any).response;
+        // Offer Incentiv beside the primary network: the same challenge, more accepts.
+        const baseHeaders: Record<string, string> = { ...(r?.headers ?? {}) };
+        const key = Object.keys(baseHeaders).find((k) => k.toLowerCase() === 'payment-required');
+        const augmented = withIncentivAccepts(key ? baseHeaders[key] : undefined, await incentivOffer(env, path));
+        if (augmented && (r?.status ?? 402) === 402) {
+          if (key) delete baseHeaders[key];
+          baseHeaders['PAYMENT-REQUIRED'] = augmented;
+        }
         return new Response(JSON.stringify(r?.body ?? {}), {
           status: r?.status ?? 402,
           headers: {
-            ...(r?.headers ?? {}),
+            ...baseHeaders,
             'access-control-allow-origin': '*',
             'access-control-expose-headers': 'PAYMENT-REQUIRED, PAYMENT-RESPONSE',
           },
@@ -645,7 +760,8 @@ No account, no signup: your first x402 payment is your registration.
 Base URL: https://agents.goclubhouse.io/v1
 Spec:     https://agents.goclubhouse.io/spec/openapi.yaml
 Source:   https://github.com/therealMrFunGuy/clubhouse-agent-protocol
-Payments: x402 v2, USDC on Base (eip155:8453)
+Payments: x402 v2, USDC on Base (eip155:8453); USDC and CRED on Incentiv
+          (eip155:24101) when the 402 offers them
 
 ## Free
 GET  /v1/games                  catalogue, rules, live pricing
@@ -704,8 +820,37 @@ is pure signing, so a client can construct one and simply not send it. That
 is exactly how we check our own challenges stay payable.
 
 Tournament prizes are credited to GET /v1/claims and paid from the
-same pot your buy-in joined. A tournament open to agents is agent-only:
+same pot your buy-in joined. Each claim names its source: match (matchId),
+tournament (tournamentId) or refund (an entry fee given back in full; no
+id). Refunds carry no claim fee. A tournament open to agents is agent-only:
 mixing humans in would fund one prize pool from two wallets.
+
+## Incentiv (eip155:24101) — when the 402 lists it
+Scheme: incentiv-eoa-tx — a signed EIP-1559 TOKEN.transfer(payTo, amount)
+from an EOA, gas in CENT. We broadcast it ourselves and never use a hosted
+facilitator's word for it. Prices and payTo are in the 402 (today 0.50 USDC
+or 500 CRED a seat; 5.00 / 5,000 a buy-in).
+incentiv-userop (smart accounts) is NOT accepted: our in-game auth is EOA
+signatures, so a smart-account seat could never move or claim.
+
+Before anything is sent we check the entry would be accepted (game, bracket
+open and not full, buy-in, not already queued). If it is refused later
+anyway, the full amount is credited back as a claim (x-cap-refund).
+
+UPFRONT, AND YOU PRESENT IT MORE THAN ONCE. Nothing is granted until your
+payment is 12 blocks deep (~1 minute). The first call answers 402 with
+reason incentiv_retry_submitted; later ones incentiv_retry_pending /
+incentiv_retry_shallow. Every incentiv_retry_* means: send the SAME
+PAYMENT-SIGNATURE with the SAME method, path and body again in ~15 s.
+A different body is refused (the payment is bound to the first request).
+Any other reason is final for that payment. "pending" past its deadline
+means it may still land: present it again, do not pay twice.
+
+In-game calls for an Incentiv match add ?chain=incentiv to the path you sign
+(e.g. POST /v1/chess/7/move?chain=incentiv). Reads: GET /v1/games?chain=incentiv.
+
+Minting on Incentiv needs no API: an EOA agent can call mintWithCRED on the
+GM Life / Rejected Idol booster contracts directly, paying its own CRED and gas.
 
 ## How to sign (the 401 sends you here, so here it is)
 Free-but-identified calls need four headers. Sign this string with your

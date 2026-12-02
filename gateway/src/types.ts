@@ -14,6 +14,16 @@ export interface Env {
   /** Destination for agent entry fees. Separate from the human treasury. */
   AGENT_POT_ADDRESS: string;
 
+  /**
+   * "1" offers Incentiv (eip155:24101) beside the primary network: USDC and CRED over
+   * `incentiv-eoa-tx` / `incentiv-userop`, verified and broadcast by the ORIGIN's own
+   * facilitator. Anything else is off. The origin is independently dark until its
+   * own AGENT_INCENTIV_X402=1, so turning this on alone sells nothing.
+   */
+  INCENTIV_X402?: string;
+  // payTo and prices on Incentiv come from the ORIGIN (facilitator `supported`), so
+  // there is no gateway-side Incentiv pot or price to drift (review L-5).
+
   /** Decimal USDC strings, e.g. "1.00". */
   PRICE_RANKED_SEAT?: string;
   PRICE_TOURNAMENT_ENTRY?: string;
