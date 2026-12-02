@@ -217,13 +217,15 @@ export function withIncentivAccepts(header: string | undefined, extra: IncentivR
 }
 
 export type IncentivVerdict =
-  | { kind: 'paid'; payer: string; nonce: string }
+  | { kind: 'paid'; payer: string; nonce: string; scheme: string; asset: string; amount: string }
   | { kind: 'retry'; reason: string; message: string }
   | { kind: 'refused'; reason: string; message: string };
 
 /**
  * Read the origin facilitator's verify answer. Paid ONLY on isValid === true with a
- * well-formed payer and an Incentiv nonce; anything else is not paid.
+ * well-formed payer, an Incentiv nonce, and the PROVEN terms (scheme, asset, amount)
+ * — the receipt is built from those, never from the client's echo (re-review N-2:
+ * a presentation is no longer required to match today's offer).
  */
 export function interpretVerify(v: unknown): IncentivVerdict {
   const r = (v ?? {}) as Record<string, any>;
@@ -231,15 +233,172 @@ export function interpretVerify(v: unknown): IncentivVerdict {
   const message = typeof r.invalidMessage === 'string' ? r.invalidMessage.slice(0, 300) : '';
   if (r.isValid === true) {
     const payer = r.payer;
-    const nonce = r.extra?.nonce;
+    const x = r.extra ?? {};
     if (typeof payer === 'string' && /^0x[0-9a-fA-F]{40}$/.test(payer) &&
-        typeof nonce === 'string' && /^incentiv-x402:24101:0x[0-9a-f]{64}$/.test(nonce)) {
-      return { kind: 'paid', payer: payer.toLowerCase(), nonce };
+        typeof x.nonce === 'string' && /^incentiv-x402:24101:0x[0-9a-f]{64}$/.test(x.nonce) &&
+        typeof x.scheme === 'string' && (INCENTIV_SCHEMES as readonly string[]).includes(x.scheme) &&
+        typeof x.asset === 'string' && /^0x[0-9a-fA-F]{40}$/.test(x.asset) &&
+        typeof x.amount === 'string' && /^[1-9][0-9]{0,77}$/.test(x.amount)) {
+      return { kind: 'paid', payer: payer.toLowerCase(), nonce: x.nonce, scheme: x.scheme, asset: x.asset.toLowerCase(), amount: x.amount };
     }
-    return { kind: 'refused', reason: 'unattributable', message: 'the facilitator answered without a payer or nonce' };
+    return { kind: 'refused', reason: 'unattributable', message: 'the facilitator answered without a payer, nonce or proven terms' };
   }
   if (reason.startsWith('incentiv_retry_')) return { kind: 'retry', reason, message };
   return { kind: 'refused', reason, message };
+}
+
+/**
+ * The requirement a presentation is VERIFIED against (re-review N-2).
+ *
+ * Our own requirement when the client's `accepted` matches today's UNFILTERED offer
+ * (never the admission-filtered one: a bracket that filled during the wait must not
+ * stop a paid presentation from reaching the origin, which decides and refunds).
+ * Otherwise — a price or pot that changed since this payment was broadcast — the
+ * client's terms, structurally checked, as a CLAIM for the origin to judge: it holds a
+ * payment we broadcast to the terms stored at broadcast, and a new one to today's
+ * config. Nothing about money is taken from it: the receipt comes from the proof.
+ */
+export function presentedRequirement(accepted: unknown, offered: IncentivRequirement[]): IncentivRequirement | null {
+  const ours = matchRequirement(accepted, offered);
+  if (ours) return ours;
+  const a = accepted as Record<string, any> | null;
+  if (!a || typeof a !== 'object') return null;
+  if (a.network !== INCENTIV_NETWORK || !(INCENTIV_SCHEMES as readonly string[]).includes(a.scheme)) return null;
+  if (typeof a.asset !== 'string' || !/^0x[0-9a-fA-F]{40}$/.test(a.asset)) return null;
+  if (typeof a.payTo !== 'string' || !/^0x[0-9a-fA-F]{40}$/.test(a.payTo)) return null;
+  if (typeof a.amount !== 'string' || !/^[1-9][0-9]{0,77}$/.test(a.amount)) return null;
+  if (!Number.isSafeInteger(a.maxTimeoutSeconds) || a.maxTimeoutSeconds < 1 || a.maxTimeoutSeconds > 300) return null;
+  return {
+    scheme: a.scheme, network: INCENTIV_NETWORK, asset: a.asset, amount: a.amount, payTo: a.payTo,
+    maxTimeoutSeconds: a.maxTimeoutSeconds,
+    extra: a.scheme === 'incentiv-userop' ? { entryPoint: INCENTIV_ENTRY_POINT, paymentFlow: 'upfront' } : { paymentFlow: 'upfront' },
+  };
+}
+
+/** Everything the paid flow needs from the Worker, injected so it is testable end to end. */
+export interface IncentivPaidDeps {
+  /** Today's UNFILTERED origin offer (prices, pot, schemes). */
+  offer(): Promise<IncentivOffer | null>;
+  /** The admission-filtered requirements: used ONLY to build a 402 challenge. */
+  challenge(): Promise<IncentivRequirement[]>;
+  /** Origin facilitator verify/settle with the request and client IP. Throws when unreachable. */
+  facilitator(action: 'verify' | 'settle', payload: unknown, requirement: IncentivRequirement, bound: {
+    binding: string; request: { method: string; pathWithQuery: string; rawBody: string }; clientIp?: string;
+  }): Promise<any>;
+  /** The origin hop with the receipt. */
+  forward(args: {
+    pathWithQuery: string; rawBody: string; payer: string; clientIp: string;
+    receipt: { nonce: string; scheme: string; network: string; asset: string; amount: string; resource: string };
+  }): Promise<Response>;
+  report(outcome: { nonce: string; outcome: 'settled' | 'failed'; txHash?: string | null; reason?: string }): Promise<void>;
+  quota(): Promise<{ allowed: boolean; resetSeconds: number } | null>;
+  sleep(ms: number): Promise<void>;
+}
+
+const CORS = {
+  'content-type': 'application/json; charset=utf-8',
+  'access-control-allow-origin': '*',
+  'access-control-expose-headers': 'PAYMENT-REQUIRED, PAYMENT-RESPONSE, Retry-After, x-cap-refund',
+};
+
+/**
+ * A paid route, paid on Incentiv: verify (the origin's admission dry-run and the
+ * broadcast happen inside it, on the first presentation), origin, settle, report.
+ * Verify says yes only at 12 confirmations; a refusal by the origin after that is
+ * refunded BY the origin (x-cap-refund: claimable).
+ */
+export async function handleIncentivPaid(
+  request: Request,
+  url: URL,
+  path: string,
+  decoded: Record<string, any>,
+  deps: IncentivPaidDeps,
+): Promise<Response> {
+  const quota = await deps.quota();
+  if (quota && !quota.allowed) {
+    return new Response(JSON.stringify({ error: 'Rate limit exceeded', retryAfterSeconds: quota.resetSeconds }), {
+      status: 429, headers: { ...CORS, 'retry-after': String(quota.resetSeconds) },
+    });
+  }
+  const clientIp = request.headers.get('cf-connecting-ip') ?? '';
+  const refuse = async (body: Record<string, unknown>, extra: Record<string, string> = {}) => {
+    const challenge = withIncentivAccepts(undefined, await deps.challenge(), String(body.error ?? ''));
+    return new Response(JSON.stringify(body, null, 2), {
+      status: 402,
+      headers: { ...CORS, ...(challenge ? { 'PAYMENT-REQUIRED': challenge } : {}), ...extra },
+    });
+  };
+
+  const offer = await deps.offer();
+  if (!offer || !pricedKind(path)) return refuse({ error: 'Incentiv payments are not accepted on this route' });
+  const requirement = presentedRequirement(decoded.accepted, incentivRequirements(path, offer));
+  if (!requirement) return refuse({ error: 'The payment does not name a usable Incentiv requirement' });
+
+  const rawBody = await request.text();
+  const bound = {
+    binding: await requestBinding(request.method, path + url.search, rawBody),
+    request: { method: request.method, pathWithQuery: path + url.search, rawBody },
+    clientIp,
+  };
+
+  let verdict: IncentivVerdict;
+  try {
+    verdict = interpretVerify(await deps.facilitator('verify', decoded, requirement, bound));
+  } catch {
+    return new Response(JSON.stringify({ error: 'Payment layer unavailable', retryable: true }), {
+      status: 503, headers: { ...CORS, 'retry-after': '30' },
+    });
+  }
+  if (verdict.kind === 'retry') {
+    return refuse(
+      {
+        error: 'Payment not accepted YET — present the same payment and the same request again',
+        reason: verdict.reason, message: verdict.message, retry: true, retryAfterSeconds: 15,
+      },
+      { 'retry-after': '15' },
+    );
+  }
+  if (verdict.kind === 'refused') {
+    return refuse({ error: 'Payment refused', reason: verdict.reason, message: verdict.message, retry: false });
+  }
+
+  const upstream = await deps.forward({
+    pathWithQuery: path.replace(/^\/v1/, '') + url.search,
+    rawBody,
+    payer: verdict.payer,
+    clientIp,
+    // The PROVEN terms (origin verify), never the client's echo.
+    receipt: { nonce: verdict.nonce, scheme: verdict.scheme, network: INCENTIV_NETWORK, asset: verdict.asset, amount: verdict.amount, resource: path },
+  });
+  const upstreamBody = await upstream.text();
+  const headers: Record<string, string> = { ...CORS, 'x-cap-chain': INCENTIV_CHAIN_ID };
+  const refund = upstream.headers.get('x-cap-refund');
+  if (refund) headers['x-cap-refund'] = refund;
+
+  if (upstream.ok) {
+    let settled: any = null;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        settled = await deps.facilitator('settle', decoded, requirement, bound);
+      } catch (e) {
+        settled = { success: false, errorReason: 'incentiv_retry_unreachable', errorMessage: e instanceof Error ? e.message : String(e) };
+      }
+      if (settled?.success === true || settleIsFinalFailure(settled)) break;
+      await deps.sleep(1_000 * (attempt + 1));
+    }
+    if (settled?.success === true && typeof settled.transaction === 'string') {
+      await deps.report({ nonce: verdict.nonce, outcome: 'settled', txHash: settled.transaction });
+      headers['PAYMENT-RESPONSE'] = btoa(JSON.stringify({
+        success: true, transaction: settled.transaction, network: INCENTIV_NETWORK, payer: verdict.payer,
+      }));
+    } else if (settleIsFinalFailure(settled)) {
+      console.error(`[gateway] INCENTIV SETTLE REFUSED after a granted seat — ${verdict.nonce}: ${settled?.errorReason}`);
+      await deps.report({ nonce: verdict.nonce, outcome: 'failed', reason: String(settled?.errorReason) });
+    } else {
+      console.error(`[gateway] incentiv settle could not answer for ${verdict.nonce} — left verified for the origin reconciler`);
+    }
+  }
+  return new Response(upstreamBody, { status: upstream.status, headers });
 }
 
 /**

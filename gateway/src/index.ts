@@ -45,7 +45,7 @@ import {
   incentivRequirements,
   offerFromSupported,
   pricedKind,
-  settleIsFinalFailure,
+  handleIncentivPaid,
   type IncentivOffer,
   interpretVerify,
   matchRequirement,
@@ -210,6 +210,7 @@ async function originIncentivOffer(env: Env): Promise<IncentivOffer | null> {
  * bracket accepts (exists, agent-eligible, open, not full, buy-in and prize token):
  * the gateway never prices a tournament it has not checked (review H-1).
  */
+const admitCache = new Map<string, { at: number; assets: string[] }>();
 async function incentivOffer(env: Env, path: string) {
   if (!incentivEnabled(env)) return [];
   const kind = pricedKind(path);
@@ -217,6 +218,10 @@ async function incentivOffer(env: Env, path: string) {
   const offer = await originIncentivOffer(env);
   if (!offer) return [];
   if (kind === 'seat') return incentivRequirements(path, offer);
+  // Cached per path for 10 s (re-review LOW 2): an unauthenticated 402 must not
+  // cost the origin a database round per request.
+  const hit = admitCache.get(path);
+  if (hit && Date.now() - hit.at < 10_000) return incentivRequirements(path, offer, hit.assets);
   try {
     const res = await forwardToOrigin(env, {
       method: 'POST',
@@ -225,150 +230,37 @@ async function incentivOffer(env: Env, path: string) {
       identity: ANON,
     });
     const a: any = res.ok ? await res.json() : null;
-    if (a?.ok !== true || !Array.isArray(a.admissibleAssets)) return [];
-    return incentivRequirements(path, offer, a.admissibleAssets);
+    const assets: string[] = a?.ok === true && Array.isArray(a.admissibleAssets) ? a.admissibleAssets : [];
+    if (admitCache.size > 500) admitCache.clear();
+    admitCache.set(path, { at: Date.now(), assets });
+    return incentivRequirements(path, offer, assets);
   } catch {
     return [];
   }
 }
 
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
-/**
- * A paid route, paid on Incentiv. See incentiv.ts for why this is its own path: every
- * facilitator call carries the request (binding + admission) and the client IP,
- * which the library cannot pass.
- *
- * Order: verify (which, on the FIRST presentation, runs the origin's admission
- * dry-run and only then broadcasts), origin, settle, report. Verify only says yes
- * once the payment is ON CHAIN and 12 blocks deep, so nothing below runs on a
- * promise to pay. A refusal by the origin after that is refunded BY the origin
- * (x-cap-refund: claimable).
- */
-async function incentivPaid(
-  request: Request,
-  env: Env,
-  url: URL,
-  path: string,
-  decoded: Record<string, any>,
-): Promise<Response> {
-  const cors = {
-    'content-type': 'application/json; charset=utf-8',
-    'access-control-allow-origin': '*',
-    'access-control-expose-headers': 'PAYMENT-REQUIRED, PAYMENT-RESPONSE, Retry-After, x-cap-refund',
-  };
-
-  // Unauthenticated and money-adjacent: metered per client IP at the edge (review
-  // M-3). The origin meters again per IP and per payer.
-  const quota = await consumeEdgeQuota(env, request);
-  if (quota && !quota.allowed) {
-    return json({ error: 'Rate limit exceeded', retryAfterSeconds: quota.resetSeconds }, 429, { 'retry-after': String(quota.resetSeconds) });
-  }
-  const clientIp = request.headers.get('cf-connecting-ip') ?? '';
-
-  const offered = await incentivOffer(env, path);
-  const refuse = (body: Record<string, unknown>, extra: Record<string, string> = {}) => {
-    const challenge = withIncentivAccepts(undefined, offered, String(body.error ?? ''));
-    return new Response(JSON.stringify(body, null, 2), {
-      status: 402,
-      headers: { ...cors, ...(challenge ? { 'PAYMENT-REQUIRED': challenge } : {}), ...extra },
-    });
-  };
-  if (!offered.length) {
-    return refuse({ error: 'Incentiv payments are not accepted on this route' });
-  }
-  // OUR requirement, matched field by field; the client's echo is never a source of terms.
-  const requirement = matchRequirement(decoded.accepted, offered);
-  if (!requirement) {
-    return refuse({ error: 'The payment does not match any Incentiv requirement for this route' });
-  }
-
-  const rawBody = await request.text();
-  const bound = {
-    binding: await requestBinding(request.method, path + url.search, rawBody),
-    request: { method: request.method, pathWithQuery: path + url.search, rawBody },
-    clientIp,
-  };
+/** Wire handleIncentivPaid (incentiv.ts) to the Worker's origin, quota and reporting. */
+function incentivPaid(request: Request, env: Env, url: URL, path: string, decoded: Record<string, any>): Promise<Response> {
   const facilitator = new OriginFacilitatorClient(env, INCENTIV_CHAIN_ID);
-
-  let verdict;
-  try {
-    verdict = interpretVerify(await facilitator.callBound('verify', decoded, requirement, bound));
-  } catch (e) {
-    console.error('[gateway] incentiv verify unavailable:', e instanceof Error ? e.message : e);
-    return json({ error: 'Payment layer unavailable', retryable: true }, 503, { 'retry-after': '30' });
-  }
-  if (verdict.kind === 'retry') {
-    // Not a refusal: the payment is on its way. The SAME header and the SAME request
-    // body again — a different body is refused, by design (the binding).
-    return refuse(
-      {
-        error: 'Payment not accepted YET — present the same payment and the same request again',
-        reason: verdict.reason,
-        message: verdict.message,
-        retry: true,
-        retryAfterSeconds: 15,
-      },
-      { 'retry-after': '15' },
-    );
-  }
-  if (verdict.kind === 'refused') {
-    return refuse({ error: 'Payment refused', reason: verdict.reason, message: verdict.message, retry: false });
-  }
-
-  const upstream = await forwardToOrigin(env, {
-    method: 'POST',
-    path: path.replace(/^\/v1/, '') + url.search,
-    rawBody,
-    identity: { wallet: verdict.payer, keyId: null, tier: 'ranked' },
-    settledNetwork: INCENTIV_NETWORK,
-    payment: {
-      nonce: verdict.nonce,
-      scheme: requirement.scheme,
-      network: INCENTIV_NETWORK,
-      asset: requirement.asset.toLowerCase(),
-      amount: requirement.amount,
-      resource: path,
-    },
-    clientIp,
+  return handleIncentivPaid(request, url, path, decoded, {
+    offer: () => originIncentivOffer(env),
+    challenge: () => incentivOffer(env, path),
+    facilitator: (action, payload, requirement, bound) => facilitator.callBound(action, payload, requirement, bound),
+    forward: ({ pathWithQuery, rawBody, payer, clientIp, receipt }) => forwardToOrigin(env, {
+      method: 'POST',
+      path: pathWithQuery,
+      rawBody,
+      identity: { wallet: payer, keyId: null, tier: 'ranked' },
+      settledNetwork: INCENTIV_NETWORK,
+      payment: receipt,
+      clientIp,
+    }),
+    report: (outcome) => reportSettlement(env, outcome),
+    quota: () => consumeEdgeQuota(env, request),
+    sleep,
   });
-  const upstreamBody = await upstream.text();
-  const headers: Record<string, string> = { ...cors, 'x-cap-chain': INCENTIV_CHAIN_ID };
-  // The origin refunded a refused, already-paid entry (lib/agents/incentivRefund.ts).
-  const refund = upstream.headers.get('x-cap-refund');
-  if (refund) headers['x-cap-refund'] = refund;
-
-  if (upstream.ok) {
-    // Settle answers from the proof verify stored (review M-1); it moves nothing. A
-    // RETRY answer is retried, then left `verified` for the origin's reconciler —
-    // never reported failed, which would void a seat that was paid for. Only a final
-    // answer (a proven reorg, a mismatch) is.
-    let settled: any = null;
-    for (let attempt = 0; attempt < 3; attempt++) {
-      try {
-        settled = await facilitator.callBound('settle', decoded, requirement, bound);
-      } catch (e) {
-        settled = { success: false, errorReason: 'incentiv_retry_unreachable', errorMessage: e instanceof Error ? e.message : String(e) };
-      }
-      if (settled?.success === true || settleIsFinalFailure(settled)) break;
-      await sleep(1_000 * (attempt + 1));
-    }
-    if (settled?.success === true && typeof settled.transaction === 'string') {
-      await reportSettlement(env, { nonce: verdict.nonce, outcome: 'settled', txHash: settled.transaction });
-      headers['PAYMENT-RESPONSE'] = btoa(JSON.stringify({
-        success: true,
-        transaction: settled.transaction,
-        network: INCENTIV_NETWORK,
-        payer: verdict.payer,
-      }));
-    } else if (settleIsFinalFailure(settled)) {
-      console.error(`[gateway] INCENTIV SETTLE REFUSED after a granted seat — ${verdict.nonce}: ${settled?.errorReason}`);
-      await reportSettlement(env, { nonce: verdict.nonce, outcome: 'failed', reason: String(settled?.errorReason) });
-    } else {
-      console.error(`[gateway] incentiv settle could not answer for ${verdict.nonce} — left verified for the origin reconciler`);
-    }
-  }
-  return new Response(upstreamBody, { status: upstream.status, headers });
 }
 
 export default {

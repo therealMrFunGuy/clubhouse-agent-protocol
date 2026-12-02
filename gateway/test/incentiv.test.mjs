@@ -126,10 +126,13 @@ test('the binding changes with the method, the path or query, and the body', asy
 test('a verdict is paid ONLY with isValid === true, a payer and an Incentiv nonce', () => {
   const nonce = 'incentiv-x402:24101:0x' + 'ab'.repeat(32);
   const payer = '0x' + 'Aa'.repeat(20);
-  assert.deepEqual(interpretVerify({ isValid: true, payer, extra: { nonce } }), { kind: 'paid', payer: payer.toLowerCase(), nonce });
+  const terms = { scheme: 'incentiv-eoa-tx', asset: CRED, amount: '500000000000000000000' };
+  assert.deepEqual(interpretVerify({ isValid: true, payer, extra: { nonce, ...terms } }), { kind: 'paid', payer: payer.toLowerCase(), nonce, ...terms, asset: CRED.toLowerCase() });
+  // Paid needs the PROVEN terms too: no amount, no receipt.
+  assert.equal(interpretVerify({ isValid: true, payer, extra: { nonce, scheme: 'incentiv-eoa-tx', asset: CRED } }).kind, 'refused');
   assert.equal(interpretVerify({ isValid: true, payer }).kind, 'refused');
   assert.equal(interpretVerify({ isValid: true, payer, extra: { nonce: '0x' + 'ab'.repeat(32) } }).kind, 'refused');
-  assert.equal(interpretVerify({ isValid: 'true', payer, extra: { nonce } }).kind, 'refused');
+  assert.equal(interpretVerify({ isValid: 'true', payer, extra: { nonce, ...terms } }).kind, 'refused');
   assert.equal(interpretVerify({ isValid: false, invalidReason: 'incentiv_retry_shallow' }).kind, 'retry');
   assert.equal(interpretVerify({ isValid: false, invalidReason: 'incentiv_binding_mismatch' }).kind, 'refused');
   assert.equal(interpretVerify(undefined).kind, 'refused');
