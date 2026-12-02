@@ -10,6 +10,8 @@ import {
   INCENTIV_ENTRY_POINT,
   incentivEnabled,
   incentivRequirements,
+  offerFromSupported,
+  settleIsFinalFailure,
   matchRequirement,
   requestBinding,
   interpretVerify,
@@ -19,44 +21,88 @@ import {
   paysOnIncentiv,
   pricedKind,
 } from '../src/incentiv.ts';
-import { chainIdForNetwork } from '../src/origin.ts';
+import { chainIdForNetwork, canonicalString } from '../src/origin.ts';
 
 const POT = '0x7D9B82AD6967cA8c8fDA6586718f76391C612d99';
 const USDC = '0x16e43840d8D79896A389a3De85aB0B0210C05685';
 const CRED = '0xFD1c03e25D061B0A810F129fb0C479f0A56942C6';
-const seat = () => incentivRequirements('/v1/matchmaking/queue', POT);
+// What the origin facilitator's `supported` answers for chainId incentiv (userOp off).
+const SUPPORTED = {
+  kinds: [{
+    x402Version: 2, scheme: 'incentiv-eoa-tx', network: 'eip155:24101',
+    extra: {
+      payTo: POT.toLowerCase(),
+      assets: [
+        { symbol: 'USDC', address: USDC.toLowerCase(), decimals: 6, seatBase: '500000', tournamentBase: '5000000' },
+        { symbol: 'CRED', address: CRED.toLowerCase(), decimals: 18, seatBase: '500000000000000000000', tournamentBase: '5000000000000000000000' },
+      ],
+    },
+  }],
+};
+const OFFER = offerFromSupported(SUPPORTED);
+const seat = () => incentivRequirements('/v1/matchmaking/queue', OFFER);
 
 test('switched on only by exactly "1"', () => {
   assert.equal(incentivEnabled({ INCENTIV_X402: '1' }), true);
   for (const v of [undefined, '', 'true', 'yes', '0']) assert.equal(incentivEnabled({ INCENTIV_X402: v }), false);
 });
 
-test('a seat offers USDC 0.50 and CRED 500 over both schemes, upfront, paid to the pot', () => {
+test('the offer comes from the origin: its pot, its prices, its schemes (eoa-tx only while userOp is off)', () => {
   const r = seat();
-  assert.equal(r.length, 4);
-  const amounts = Object.fromEntries(r.map((x) => [`${x.asset}/${x.scheme}`, x.amount]));
-  assert.equal(amounts[`${USDC}/incentiv-eoa-tx`], '500000');
-  assert.equal(amounts[`${CRED}/incentiv-userop`], '500000000000000000000');
+  assert.equal(r.length, 2);
+  assert.deepEqual(r.map((x) => x.scheme), ['incentiv-eoa-tx', 'incentiv-eoa-tx']);
+  assert.deepEqual(r.map((x) => x.amount), ['500000', '500000000000000000000']);
   for (const x of r) {
     assert.equal(x.network, 'eip155:24101');
-    assert.equal(x.payTo, POT);
+    assert.equal(x.payTo, POT.toLowerCase());
     assert.equal(x.extra.paymentFlow, 'upfront');
-    assert.equal(x.extra.entryPoint, x.scheme === 'incentiv-userop' ? INCENTIV_ENTRY_POINT : undefined);
+  }
+  // A userOp kind is offered only when the origin lists it.
+  const withOp = offerFromSupported({ kinds: [...SUPPORTED.kinds, { ...SUPPORTED.kinds[0], scheme: 'incentiv-userop', extra: { ...SUPPORTED.kinds[0].extra, entryPoint: INCENTIV_ENTRY_POINT } }] });
+  const four = incentivRequirements('/v1/matchmaking/queue', withOp);
+  assert.equal(four.length, 4);
+  assert.equal(four.find((x) => x.scheme === 'incentiv-userop').extra.entryPoint, INCENTIV_ENTRY_POINT);
+});
+
+test('an unusable or inconsistent origin answer offers nothing', () => {
+  assert.equal(offerFromSupported(null), null);
+  assert.equal(offerFromSupported({ kinds: [] }), null);
+  const bad = structuredClone(SUPPORTED); bad.kinds[0].extra.assets[0].seatBase = '0.5';
+  assert.equal(offerFromSupported(bad), null);
+  const split = { kinds: [SUPPORTED.kinds[0], { ...SUPPORTED.kinds[0], scheme: 'incentiv-userop', extra: { ...SUPPORTED.kinds[0].extra, payTo: '0x' + '11'.repeat(20) } }] };
+  assert.equal(offerFromSupported(split), null);
+  assert.deepEqual(incentivRequirements('/v1/matchmaking/queue', null), []);
+});
+
+test('a tournament is offered at the buy-in, only in the assets the origin admission names; ids must be plain integers', () => {
+  const t = incentivRequirements('/v1/tournaments/42/join', OFFER, [CRED.toLowerCase()]);
+  assert.deepEqual(t.map((x) => [x.asset, x.amount]), [[CRED.toLowerCase(), '5000000000000000000000']]);
+  assert.deepEqual(incentivRequirements('/v1/tournaments/42/join', OFFER, []), []);
+  assert.deepEqual(incentivRequirements('/v1/chess/1/move', OFFER), []);
+  for (const p of ['/v1/tournaments/x/join', '/v1/tournaments/0/join', '/v1/tournaments/07/join', '/v1/tournaments/42/join/x']) {
+    assert.equal(pricedKind(p), null, p);
   }
 });
 
-test('a tournament buy-in is 5.00 USDC / 5,000 CRED; unpriced paths and a bad payTo offer nothing', () => {
-  const t = incentivRequirements('/v1/tournaments/42/join', POT);
-  assert.deepEqual([...new Set(t.map((x) => x.amount))].sort(), ['5000000', '5000000000000000000000']);
-  assert.deepEqual(incentivRequirements('/v1/chess/1/move', POT), []);
-  assert.deepEqual(incentivRequirements('/v1/matchmaking/queue', ''), []);
-  assert.equal(pricedKind('/v1/tournaments/42/join/x'), null);
+test('settle: only a final answer is reported failed; incentiv_retry_* never voids a paid seat', () => {
+  assert.equal(settleIsFinalFailure({ success: true }), false);
+  assert.equal(settleIsFinalFailure({ success: false, errorReason: 'incentiv_retry_store' }), false);
+  assert.equal(settleIsFinalFailure({ success: false, errorReason: 'incentiv_retry_unreachable' }), false);
+  assert.equal(settleIsFinalFailure({ success: false }), false);
+  assert.equal(settleIsFinalFailure(null), false);
+  assert.equal(settleIsFinalFailure({ success: false, errorReason: 'incentiv_tx_reverted' }), true);
+});
+
+test('the client IP is its own signed line, only when present', () => {
+  const base = { timestamp: '1', nonce: 'n', method: 'POST', path: '/p', bodyHash: 'h', wallet: '', chainId: '', paymentHash: '' };
+  assert.equal(canonicalString({ ...base }), canonicalString({ ...base, clientIp: '' }));
+  assert.ok(canonicalString({ ...base, clientIp: '203.0.113.7' }).endsWith('\nip:203.0.113.7'));
 });
 
 test('matchRequirement returns OUR requirement, and only on every money field', () => {
-  const offered = seat();
-  const ours = offered.find((x) => x.scheme === 'incentiv-userop' && x.asset === CRED);
-  const echo = { ...ours, asset: CRED.toLowerCase(), payTo: POT.toLowerCase(), extra: { entryPoint: INCENTIV_ENTRY_POINT.toLowerCase() } };
+  const offered = incentivRequirements('/v1/matchmaking/queue', offerFromSupported({ kinds: [...SUPPORTED.kinds, { ...SUPPORTED.kinds[0], scheme: 'incentiv-userop', extra: { ...SUPPORTED.kinds[0].extra, entryPoint: INCENTIV_ENTRY_POINT } }] }));
+  const ours = offered.find((x) => x.scheme === 'incentiv-userop' && x.asset === CRED.toLowerCase());
+  const echo = { ...ours, asset: CRED, payTo: POT, extra: { entryPoint: INCENTIV_ENTRY_POINT.toLowerCase() } };
   assert.equal(matchRequirement(echo, offered), ours);
   assert.equal(matchRequirement({ ...echo, amount: '500000000000000000001' }, offered), null);
   assert.equal(matchRequirement({ ...echo, amount: '499999999999999999999' }, offered), null);
@@ -92,7 +138,7 @@ test('a verdict is paid ONLY with isValid === true, a payer and an Incentiv nonc
 test('the 402 challenge gains the Incentiv accepts; an unreadable one passes through untouched', () => {
   const base = btoa(JSON.stringify({ x402Version: 2, accepts: [{ scheme: 'exact', network: 'eip155:8453' }] }));
   const out = decodePaymentHeader(withIncentivAccepts(base, seat()));
-  assert.equal(out.accepts.length, 5);
+  assert.equal(out.accepts.length, 3);
   assert.equal(out.accepts[0].scheme, 'exact');
   assert.equal(withIncentivAccepts('%%%not-base64', seat()), '%%%not-base64');
   assert.equal(withIncentivAccepts(base, []), base);
@@ -112,4 +158,13 @@ test('signed in-game calls name their chain from an allowlist; Incentiv maps to 
   assert.equal(networkForSignedCall(u('?chain=shared'), 'eip155:8453'), null);
   assert.equal(networkForSignedCall(u('?chain=base-sepolia'), 'eip155:8453'), null);
   assert.equal(chainIdForNetwork('eip155:24101'), 'incentiv');
+});
+
+test('the binding is the documented formula, computed independently (the origin test asserts the same)', async () => {
+  const { createHash } = await import('node:crypto');
+  const h = (x) => createHash('sha256').update(x, 'utf8').digest('hex');
+  assert.equal(
+    await requestBinding('POST', '/v1/matchmaking/queue', '{"game":"chess"}'),
+    h(`incentiv-x402-binding-v1\nPOST\n/v1/matchmaking/queue\n${h('{"game":"chess"}')}`),
+  );
 });

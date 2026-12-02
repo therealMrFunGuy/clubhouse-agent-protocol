@@ -97,6 +97,12 @@ export function canonicalString(parts: {
    * appends a line we never signed, so it fails too.
    */
   voucherHash?: string;
+  /**
+   * The caller's IP (CF-Connecting-IP), when this call carries one. Its own line,
+   * `ip:<addr>`, appended only when present — byte-identical otherwise, exactly like
+   * the voucher. The origin trusts a client IP from nowhere else (review L-4).
+   */
+  clientIp?: string;
 }): string {
   const lines = [
     parts.timestamp,
@@ -109,6 +115,7 @@ export function canonicalString(parts: {
     parts.paymentHash,
   ];
   if (parts.voucherHash) lines.push(parts.voucherHash);
+  if (parts.clientIp) lines.push(`ip:${parts.clientIp}`);
   return lines.join('\n');
 }
 
@@ -162,6 +169,8 @@ export async function forwardToOrigin(
      * the only reason the origin may trust the header.
      */
     voucher?: string;
+    /** CF-Connecting-IP, signed as its own line (see canonicalString). */
+    clientIp?: string;
   },
 ): Promise<Response> {
   // Prefer the caller's exact bytes. When an agent signed a body hash,
@@ -196,6 +205,7 @@ export async function forwardToOrigin(
       chainId,
       paymentHash,
       voucherHash: voucherHash || undefined,
+      clientIp: opts.clientIp || undefined,
     }),
   );
 
@@ -218,6 +228,7 @@ export async function forwardToOrigin(
   // Same rule again: forwarded verbatim, trustworthy only because its hash is
   // in the signed string above.
   if (opts.voucher) headers['x-cap-voucher'] = opts.voucher;
+  if (opts.clientIp) headers['x-cap-client-ip'] = opts.clientIp;
 
   return fetch(`${env.ORIGIN_BASE_URL}/api/internal/agent/v1${opts.path}`, {
     method: opts.method,

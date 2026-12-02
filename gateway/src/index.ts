@@ -43,6 +43,10 @@ import {
   decodePaymentHeader,
   incentivEnabled,
   incentivRequirements,
+  offerFromSupported,
+  pricedKind,
+  settleIsFinalFailure,
+  type IncentivOffer,
   interpretVerify,
   matchRequirement,
   networkForSignedCall,
@@ -183,19 +187,63 @@ function json(body: unknown, status = 200, extra: Record<string, string> = {}): 
   });
 }
 
-/** The Incentiv requirements this gateway offers for `path` — none unless switched on. */
-function incentivOffer(env: Env, path: string) {
-  if (!incentivEnabled(env)) return [];
-  return incentivRequirements(path, env.AGENT_POT_ADDRESS_INCENTIV || env.AGENT_POT_ADDRESS);
+/**
+ * The origin's Incentiv offer (schemes, pot, prices), cached per isolate for a minute.
+ * A failure is "offer nothing", never a guess.
+ */
+let offerCache: { at: number; offer: IncentivOffer | null } | null = null;
+async function originIncentivOffer(env: Env): Promise<IncentivOffer | null> {
+  if (offerCache && Date.now() - offerCache.at < 60_000) return offerCache.offer;
+  let offer: IncentivOffer | null = null;
+  try {
+    offer = offerFromSupported(await new OriginFacilitatorClient(env, INCENTIV_CHAIN_ID).supported());
+  } catch (e) {
+    console.warn('[gateway] origin offers no Incentiv rail right now:', e instanceof Error ? e.message : e);
+  }
+  offerCache = { at: Date.now(), offer };
+  return offer;
 }
 
 /**
+ * The Incentiv requirements this gateway offers for `path` — none unless switched on.
+ * A tournament is offered only in the assets the ORIGIN's admission dry-run says that
+ * bracket accepts (exists, agent-eligible, open, not full, buy-in and prize token):
+ * the gateway never prices a tournament it has not checked (review H-1).
+ */
+async function incentivOffer(env: Env, path: string) {
+  if (!incentivEnabled(env)) return [];
+  const kind = pricedKind(path);
+  if (!kind) return [];
+  const offer = await originIncentivOffer(env);
+  if (!offer) return [];
+  if (kind === 'seat') return incentivRequirements(path, offer);
+  try {
+    const res = await forwardToOrigin(env, {
+      method: 'POST',
+      path: '/payments/incentiv/admit',
+      body: { request: { method: 'POST', pathWithQuery: path, rawBody: '' } },
+      identity: ANON,
+    });
+    const a: any = res.ok ? await res.json() : null;
+    if (a?.ok !== true || !Array.isArray(a.admissibleAssets)) return [];
+    return incentivRequirements(path, offer, a.admissibleAssets);
+  } catch {
+    return [];
+  }
+}
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/**
  * A paid route, paid on Incentiv. See incentiv.ts for why this is its own path: every
- * facilitator call carries the request binding, which the library cannot pass.
+ * facilitator call carries the request (binding + admission) and the client IP,
+ * which the library cannot pass.
  *
- * Order is the same as the Base path — verify, origin, settle, report — with one
- * difference that matters: verify only says yes once the payment is ON CHAIN and 12
- * blocks deep, so nothing below runs on a promise to pay.
+ * Order: verify (which, on the FIRST presentation, runs the origin's admission
+ * dry-run and only then broadcasts), origin, settle, report. Verify only says yes
+ * once the payment is ON CHAIN and 12 blocks deep, so nothing below runs on a
+ * promise to pay. A refusal by the origin after that is refunded BY the origin
+ * (x-cap-refund: claimable).
  */
 async function incentivPaid(
   request: Request,
@@ -204,12 +252,21 @@ async function incentivPaid(
   path: string,
   decoded: Record<string, any>,
 ): Promise<Response> {
-  const offered = incentivOffer(env, path);
   const cors = {
     'content-type': 'application/json; charset=utf-8',
     'access-control-allow-origin': '*',
-    'access-control-expose-headers': 'PAYMENT-REQUIRED, PAYMENT-RESPONSE, Retry-After',
+    'access-control-expose-headers': 'PAYMENT-REQUIRED, PAYMENT-RESPONSE, Retry-After, x-cap-refund',
   };
+
+  // Unauthenticated and money-adjacent: metered per client IP at the edge (review
+  // M-3). The origin meters again per IP and per payer.
+  const quota = await consumeEdgeQuota(env, request);
+  if (quota && !quota.allowed) {
+    return json({ error: 'Rate limit exceeded', retryAfterSeconds: quota.resetSeconds }, 429, { 'retry-after': String(quota.resetSeconds) });
+  }
+  const clientIp = request.headers.get('cf-connecting-ip') ?? '';
+
+  const offered = await incentivOffer(env, path);
   const refuse = (body: Record<string, unknown>, extra: Record<string, string> = {}) => {
     const challenge = withIncentivAccepts(undefined, offered, String(body.error ?? ''));
     return new Response(JSON.stringify(body, null, 2), {
@@ -227,12 +284,16 @@ async function incentivPaid(
   }
 
   const rawBody = await request.text();
-  const binding = await requestBinding(request.method, path + url.search, rawBody);
+  const bound = {
+    binding: await requestBinding(request.method, path + url.search, rawBody),
+    request: { method: request.method, pathWithQuery: path + url.search, rawBody },
+    clientIp,
+  };
   const facilitator = new OriginFacilitatorClient(env, INCENTIV_CHAIN_ID);
 
   let verdict;
   try {
-    verdict = interpretVerify(await facilitator.callBound('verify', decoded, requirement, binding));
+    verdict = interpretVerify(await facilitator.callBound('verify', decoded, requirement, bound));
   } catch (e) {
     console.error('[gateway] incentiv verify unavailable:', e instanceof Error ? e.message : e);
     return json({ error: 'Payment layer unavailable', retryable: true }, 503, { 'retry-after': '30' });
@@ -269,35 +330,42 @@ async function incentivPaid(
       amount: requirement.amount,
       resource: path,
     },
+    clientIp,
   });
   const upstreamBody = await upstream.text();
   const headers: Record<string, string> = { ...cors, 'x-cap-chain': INCENTIV_CHAIN_ID };
+  // The origin refunded a refused, already-paid entry (lib/agents/incentivRefund.ts).
+  const refund = upstream.headers.get('x-cap-refund');
+  if (refund) headers['x-cap-refund'] = refund;
 
   if (upstream.ok) {
-    // Settle re-proves the payment from the chain and moves nothing: the money moved
-    // when we broadcast it. A failure here is a reorg or an RPC we could not read —
-    // reported as failed, so the pot never counts money we cannot prove.
-    try {
-      const settled: any = await facilitator.callBound('settle', decoded, requirement, binding);
-      if (settled?.success === true && typeof settled.transaction === 'string') {
-        await reportSettlement(env, { nonce: verdict.nonce, outcome: 'settled', txHash: settled.transaction });
-        headers['PAYMENT-RESPONSE'] = btoa(JSON.stringify({
-          success: true,
-          transaction: settled.transaction,
-          network: INCENTIV_NETWORK,
-          payer: verdict.payer,
-        }));
-      } else {
-        console.error(`[gateway] INCENTIV SETTLE FAILED after a granted seat — ${verdict.nonce}: ${settled?.errorReason ?? 'unknown'}`);
-        await reportSettlement(env, { nonce: verdict.nonce, outcome: 'failed', reason: String(settled?.errorReason ?? 'settle returned failure') });
+    // Settle answers from the proof verify stored (review M-1); it moves nothing. A
+    // RETRY answer is retried, then left `verified` for the origin's reconciler —
+    // never reported failed, which would void a seat that was paid for. Only a final
+    // answer (a proven reorg, a mismatch) is.
+    let settled: any = null;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        settled = await facilitator.callBound('settle', decoded, requirement, bound);
+      } catch (e) {
+        settled = { success: false, errorReason: 'incentiv_retry_unreachable', errorMessage: e instanceof Error ? e.message : String(e) };
       }
-    } catch (e) {
-      console.error(`[gateway] incentiv settle threw for ${verdict.nonce}:`, e);
-      await reportSettlement(env, {
-        nonce: verdict.nonce,
-        outcome: 'failed',
-        reason: `settlement threw: ${e instanceof Error ? e.message : String(e)}`,
-      });
+      if (settled?.success === true || settleIsFinalFailure(settled)) break;
+      await sleep(1_000 * (attempt + 1));
+    }
+    if (settled?.success === true && typeof settled.transaction === 'string') {
+      await reportSettlement(env, { nonce: verdict.nonce, outcome: 'settled', txHash: settled.transaction });
+      headers['PAYMENT-RESPONSE'] = btoa(JSON.stringify({
+        success: true,
+        transaction: settled.transaction,
+        network: INCENTIV_NETWORK,
+        payer: verdict.payer,
+      }));
+    } else if (settleIsFinalFailure(settled)) {
+      console.error(`[gateway] INCENTIV SETTLE REFUSED after a granted seat — ${verdict.nonce}: ${settled?.errorReason}`);
+      await reportSettlement(env, { nonce: verdict.nonce, outcome: 'failed', reason: String(settled?.errorReason) });
+    } else {
+      console.error(`[gateway] incentiv settle could not answer for ${verdict.nonce} — left verified for the origin reconciler`);
     }
   }
   return new Response(upstreamBody, { status: upstream.status, headers });
@@ -606,7 +674,7 @@ export default {
         // Offer Incentiv beside the primary network: the same challenge, more accepts.
         const baseHeaders: Record<string, string> = { ...(r?.headers ?? {}) };
         const key = Object.keys(baseHeaders).find((k) => k.toLowerCase() === 'payment-required');
-        const augmented = withIncentivAccepts(key ? baseHeaders[key] : undefined, incentivOffer(env, path));
+        const augmented = withIncentivAccepts(key ? baseHeaders[key] : undefined, await incentivOffer(env, path));
         if (augmented && (r?.status ?? 402) === 402) {
           if (key) delete baseHeaders[key];
           baseHeaders['PAYMENT-REQUIRED'] = augmented;
@@ -864,14 +932,16 @@ same pot your buy-in joined. A tournament open to agents is agent-only:
 mixing humans in would fund one prize pool from two wallets.
 
 ## Incentiv (eip155:24101) — when the 402 lists it
-Schemes: incentiv-eoa-tx (a signed EIP-1559 transfer from an EOA, gas in CENT)
-and incentiv-userop (a signed ERC-4337 v0.7 op from an Incentiv smart account).
-The payment is a plain TOKEN.transfer(payTo, amount); we broadcast it ourselves
-and never use a hosted facilitator's word for it.
-  USDC  0x16e43840d8D79896A389a3De85aB0B0210C05685  0.50 seat / 5.00 buy-in
-  CRED  0xFD1c03e25D061B0A810F129fb0C479f0A56942C6  500 seat / 5,000 buy-in ($0.001)
-A USDC userOp may pay gas through the Incentiv paymaster (fee <= 0.25 USDC).
-A CRED userOp must pay gas in CENT: an op that names a paymaster is refused.
+Scheme: incentiv-eoa-tx — a signed EIP-1559 TOKEN.transfer(payTo, amount)
+from an EOA, gas in CENT. We broadcast it ourselves and never use a hosted
+facilitator's word for it. Prices and payTo are in the 402 (today 0.50 USDC
+or 500 CRED a seat; 5.00 / 5,000 a buy-in).
+incentiv-userop (smart accounts) is NOT accepted: our in-game auth is EOA
+signatures, so a smart-account seat could never move or claim.
+
+Before anything is sent we check the entry would be accepted (game, bracket
+open and not full, buy-in, not already queued). If it is refused later
+anyway, the full amount is credited back as a claim (x-cap-refund).
 
 UPFRONT, AND YOU PRESENT IT MORE THAN ONCE. Nothing is granted until your
 payment is 12 blocks deep (~1 minute). The first call answers 402 with
@@ -879,7 +949,8 @@ reason incentiv_retry_submitted; later ones incentiv_retry_pending /
 incentiv_retry_shallow. Every incentiv_retry_* means: send the SAME
 PAYMENT-SIGNATURE with the SAME method, path and body again in ~15 s.
 A different body is refused (the payment is bound to the first request).
-Any other reason is final for that payment.
+Any other reason is final for that payment. "pending" past its deadline
+means it may still land: present it again, do not pay twice.
 
 In-game calls for an Incentiv match add ?chain=incentiv to the path you sign
 (e.g. POST /v1/chess/7/move?chain=incentiv). Reads: GET /v1/games?chain=incentiv.

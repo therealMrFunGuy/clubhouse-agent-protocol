@@ -21,8 +21,8 @@ export interface Env {
    * own AGENT_INCENTIV_X402=1, so turning this on alone sells nothing.
    */
   INCENTIV_X402?: string;
-  /** payTo on Incentiv. Defaults to AGENT_POT_ADDRESS — the pot is one EOA on every EVM chain. */
-  AGENT_POT_ADDRESS_INCENTIV?: string;
+  // payTo and prices on Incentiv come from the ORIGIN (facilitator `supported`), so
+  // there is no gateway-side Incentiv pot or price to drift (review L-5).
 
   /** Decimal USDC strings, e.g. "1.00". */
   PRICE_RANKED_SEAT?: string;

@@ -55,14 +55,26 @@ export class OriginFacilitatorClient {
   ) {}
 
   /**
-   * Incentiv only: verify / settle WITH the request binding (see incentiv.ts). Not part
-   * of the library's FacilitatorClient interface, which has no channel for it.
+   * Incentiv only: verify / settle WITH the request being priced (the origin derives
+   * the binding from it and runs its admission dry-run on it) and the caller's IP,
+   * signed into the envelope. Not part of the library's FacilitatorClient interface,
+   * which has no channel for either.
    */
-  async callBound(action: 'verify' | 'settle', paymentPayload: unknown, paymentRequirements: unknown, binding: string): Promise<any> {
-    return this.call(action, { paymentPayload, paymentRequirements, binding });
+  async callBound(
+    action: 'verify' | 'settle',
+    paymentPayload: unknown,
+    paymentRequirements: unknown,
+    bound: { binding: string; request: { method: string; pathWithQuery: string; rawBody: string }; clientIp?: string },
+  ): Promise<any> {
+    return this.call(action, { paymentPayload, paymentRequirements, binding: bound.binding, request: bound.request }, bound.clientIp);
   }
 
-  private async call(action: 'verify' | 'settle' | 'supported', body: unknown): Promise<any> {
+  /** What the origin accepts on this chain (Incentiv: its schemes, pot and prices). */
+  async supported(): Promise<any> {
+    return this.call('supported', {});
+  }
+
+  private async call(action: 'verify' | 'settle' | 'supported', body: unknown, clientIp?: string): Promise<any> {
     const res = await forwardToOrigin(this.env, {
       method: 'POST',
       path: `/facilitator/${action}`,
@@ -70,6 +82,7 @@ export class OriginFacilitatorClient {
       // The gateway talking to the origin, not an agent. Attributing it to a
       // payer would spend that agent's quota on our own plumbing.
       identity: ANON,
+      clientIp,
     });
 
     const text = await res.text();
