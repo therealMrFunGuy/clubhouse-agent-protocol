@@ -54,6 +54,14 @@ export class OriginFacilitatorClient {
     private readonly chainId: string,
   ) {}
 
+  /**
+   * Incentiv only: verify / settle WITH the request binding (see incentiv.ts). Not part
+   * of the library's FacilitatorClient interface, which has no channel for it.
+   */
+  async callBound(action: 'verify' | 'settle', paymentPayload: unknown, paymentRequirements: unknown, binding: string): Promise<any> {
+    return this.call(action, { paymentPayload, paymentRequirements, binding });
+  }
+
   private async call(action: 'verify' | 'settle' | 'supported', body: unknown): Promise<any> {
     const res = await forwardToOrigin(this.env, {
       method: 'POST',

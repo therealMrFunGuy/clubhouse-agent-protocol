@@ -235,6 +235,9 @@ export function chainIdForNetwork(network: string): string {
       return 'polygon';
     case 'eip155:84532':
       return 'base-sepolia';
+    // Incentiv: its own database at the origin (lib/agents/chains.ts NETWORK_TO_CHAIN).
+    case 'eip155:24101':
+      return 'incentiv';
     default:
       throw new Error(`Unmapped settlement network: ${network}`);
   }
