@@ -1,0 +1,16 @@
+# Keeps the SHA-pinned GitHub Actions in ci.yml current (2026-12 PQ/AI
+# hardening). A pin is only a control while it is fresh; Dependabot bumps the
+# SHA and its version comment together.
+#
+# npm is not enabled: the workspaces have no committed lockfile yet (see
+# docs/security/CRYPTO-INVENTORY.md, "Supply chain"), so there is nothing for
+# Dependabot to bump reproducibly. Add an npm entry once a lockfile exists.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    open-pull-requests-limit: 3
+    commit-message:
+      prefix: "ci(deps)"
