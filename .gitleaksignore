@@ -27,3 +27,8 @@
 # mainnet on 2026-09-09 before this entry was added. Anyone can sweep it, so it
 # must never be funded; that is precisely why it is the right fixture.
 e7ff117176360e5657ed99b981a8a2b1e143049a:packages/mcp-server/test/signer.test.mjs:generic-api-key:26
+
+# packages/mcp-server/test/incentiv.test.mjs: Hardhat/Anvil default account #1 (0x7099…79C8), a key
+# published in every Hardhat/Foundry install — never funded here. Pinned per commit (squash on main + PR head).
+e6796313ae8d3978a5e1d9cc4552caa195d90a08:packages/mcp-server/test/incentiv.test.mjs:generic-api-key:36
+a2c395f93fb70203a23133e1d1d1428b0ea702d5:packages/mcp-server/test/incentiv.test.mjs:generic-api-key:36
