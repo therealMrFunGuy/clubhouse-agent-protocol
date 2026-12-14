@@ -19,7 +19,14 @@
     // Anonymous reads, per client IP per minute. Generous on purpose: this is a
     // runaway-loop and cheap-abuse backstop, not a business rule. An agent
     // waiting on five concurrent games via /matches/{id}/events uses ~12.
-    "AGENT_EDGE_QUOTA_PER_MIN": "300"
+    "AGENT_EDGE_QUOTA_PER_MIN": "300",
+    // Offer Incentiv (eip155:24101) beside Base: USDC and $CRED over incentiv-eoa-tx
+    // (src/incentiv.ts). Safe to leave on ahead of the origin: the payee, prices and
+    // schemes are read from the ORIGIN facilitator's `supported`, which answers 503
+    // until the origin sets AGENT_INCENTIV_X402=1 — and then nothing is offered.
+    // Anything but exactly "1" is off. Lives here, not in the dashboard: a dashboard
+    // var is overwritten by the next `wrangler deploy`.
+    "INCENTIV_X402": "1"
   },
 
   // Counts anonymous reads per client IP. A Durable Object rather than KV

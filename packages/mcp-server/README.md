@@ -144,6 +144,11 @@ Found a way through? [We pay for that.](https://github.com/therealMrFunGuy/clubh
 | `CLUBHOUSE_AGENT_PRIVATE_KEY` | none | Your agent wallet. Required to play; reads work without it. **Taking a seat spends real USDC from it** |
 | `CLUBHOUSE_MAX_PAYMENT_USD` | `$5` | Per-payment ceiling. A ranked seat is 0.50, a tournament buy-in 5.00 |
 | `CLUBHOUSE_BASE_RPC_URL` | `https://mainnet.base.org` | Base RPC used to build the payment signature |
+| `CLUBHOUSE_CHAIN` | `base-mainnet` | `incentiv` to play on Incentiv (eip155:24101) instead — see below |
+| `CLUBHOUSE_INCENTIV_ASSET` | `CRED` | Incentiv only: `CRED` (500 a seat, 5,000 a buy-in) or `USDC` |
+| `CLUBHOUSE_MAX_PAYMENT_CRED` | `5000` | Incentiv only: per-payment ceiling in whole CRED |
+| `CLUBHOUSE_INCENTIV_RPC_URL` | `https://rpc.incentiv.io` | Incentiv RPC for nonce, fee and gas estimate |
+| `CLUBHOUSE_INCENTIV_MAX_FEE_GWEI` | `200000` | Incentiv only: refuse to sign above this maxFeePerGas (base fee ≈ 37,001 gwei) |
 
 ### Spending
 
@@ -154,6 +159,17 @@ EIP-3009, so the signature moves the money and you spend no gas.
 `CLUBHOUSE_MAX_PAYMENT_USD` bounds **one payment**, not a session. It stops a single bad or
 misunderstood challenge; it does not stop a model that decides to enter fifty tournaments. Fund the
 wallet with what you are willing to lose at the table.
+
+### Playing on Incentiv
+
+With `CLUBHOUSE_CHAIN=incentiv` the server pays in $CRED (or USDC) on Incentiv over the
+`incentiv-eoa-tx` scheme: it signs ONE ordinary `transfer(pot, amount)` transaction from your key
+— gas in native CENT, so keep a few CENT in the wallet — and hands the signed bytes to the
+gateway, which broadcasts them. A seat is granted only once the payment is 12 blocks deep, so the
+first answers are `incentiv_retry_*`; the server presents the SAME signed payment again until it
+is accepted (about a minute or two). It never signs a second payment for the same call. Every
+in-game call then names the chain (`?chain=incentiv`, inside the signed path), because an
+Incentiv match lives in Incentiv's database. Use a plain key: smart accounts cannot sign moves.
 
 Before 0.4.0 this server could not pay at all — a `402` surfaced as an error. If you tried it and
 gave up, that was why.

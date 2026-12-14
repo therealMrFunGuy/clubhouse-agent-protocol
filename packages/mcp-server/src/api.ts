@@ -9,6 +9,7 @@
 import { neutraliseResponse, neutralise } from './untrusted.js';
 import type { AgentSigner } from './signer.js';
 import type { PaymentMaker } from './payment.js';
+import { isIncentivRetry } from './incentiv.js';
 
 export const DEFAULT_BASE_URL = 'https://agents.goclubhouse.io';
 
@@ -33,6 +34,27 @@ export interface ApiConfig {
    * cannot be asserted against the real network.
    */
   fetchImpl?: typeof fetch;
+  /**
+   * The chain to play on, as the gateway names it. Defaults to the payer's chain
+   * (Incentiv when CLUBHOUSE_CHAIN=incentiv), else the gateway's own (Base). Every
+   * call except the two PAID routes carries `?chain=` — inside the signed path —
+   * because an Incentiv match lives in Incentiv's database and is "not found" on Base.
+   */
+  chain?: string;
+  /**
+   * How many times one Incentiv payment is presented before giving up (default 40,
+   * ~10 minutes at the gateway's 15 s hint). Each presentation is the SAME signed
+   * bytes, so this bounds time, never spend.
+   */
+  maxPresentations?: number;
+  /** Injected for tests. */
+  sleep?: (ms: number) => Promise<void>;
+}
+
+/** The routes a 402 prices: they take their chain from the payment, not `?chain=`. */
+function isPricedRoute(method: string, path: string): boolean {
+  const p = path.split('?')[0];
+  return method === 'POST' && (p === '/v1/matchmaking/queue' || /^\/v1\/tournaments\/[^/]+\/join$/.test(p));
 }
 
 export class PaymentRequiredError extends Error {
@@ -52,6 +74,9 @@ export class ClubhouseApi {
   private readonly signer: AgentSigner | null;
   private readonly payer: PaymentMaker | null;
   private readonly fetchImpl: typeof fetch;
+  private readonly chain: string | null;
+  private readonly maxPresentations: number;
+  private readonly sleep: (ms: number) => Promise<void>;
 
   constructor(config: ApiConfig = {}) {
     this.baseUrl = (config.baseUrl ?? DEFAULT_BASE_URL).replace(/\/+$/, '');
@@ -59,6 +84,15 @@ export class ClubhouseApi {
     this.signer = config.signer ?? null;
     this.payer = config.payer ?? null;
     this.fetchImpl = config.fetchImpl ?? fetch;
+    this.chain = config.chain ?? this.payer?.chain ?? null;
+    this.maxPresentations = config.maxPresentations ?? 40;
+    this.sleep = config.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
+  }
+
+  /** `path` with `?chain=` added when this client plays on a named chain (see ApiConfig.chain). */
+  pathFor(method: string, path: string): string {
+    if (!this.chain || isPricedRoute(method, path) || /[?&]chain=/.test(path)) return path;
+    return `${path}${path.includes('?') ? '&' : '?'}chain=${encodeURIComponent(this.chain)}`;
   }
 
   /** The wallet this client plays as, or null when only browsing. */
@@ -69,8 +103,10 @@ export class ClubhouseApi {
   async request<T>(
     method: 'GET' | 'POST',
     path: string,
-    opts: { body?: unknown; paymentHeader?: string } = {},
+    opts: { body?: unknown; paymentHeader?: string; presentation?: number } = {},
   ): Promise<T> {
+    // Sign and send the SAME path: `?chain=` must be inside what the signature covers.
+    const wirePath = this.pathFor(method, path);
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), this.timeoutMs);
 
@@ -85,15 +121,45 @@ export class ClubhouseApi {
       // would fail verification for a reason that looks like a bad key.
       const wire = opts.body === undefined ? '' : JSON.stringify(opts.body);
       if (this.signer) {
-        Object.assign(headers, await this.signer.headersFor(method, path, wire));
+        Object.assign(headers, await this.signer.headersFor(method, wirePath, wire));
       }
 
-      const res = await this.fetchImpl(`${this.baseUrl}${path}`, {
+      const res = await this.fetchImpl(`${this.baseUrl}${wirePath}`, {
         method,
         headers,
         body: opts.body === undefined ? undefined : wire,
         signal: controller.signal,
       });
+
+      if (res.status === 402 && opts.paymentHeader && this.payer?.chain === 'incentiv') {
+        // ── Incentiv: present the SAME payment until it is 12 blocks deep ────
+        //
+        // `incentiv_retry_*` means "not yet": the origin broadcast (or is waiting on)
+        // exactly these bytes. Re-presenting them can never pay twice; signing a new
+        // payment here could. Anything else is final for this payment.
+        let body: any = null;
+        try {
+          body = JSON.parse(await res.text());
+        } catch {
+          body = null;
+        }
+        const n = opts.presentation ?? 1;
+        if (isIncentivRetry(body) && n < this.maxPresentations) {
+          clearTimeout(timer);
+          const wait = Number(body.retryAfterSeconds);
+          await this.sleep(1000 * (Number.isFinite(wait) && wait > 0 && wait <= 120 ? wait : 15));
+          return this.request<T>(method, path, { ...opts, presentation: n + 1 });
+        }
+        const reason = typeof body?.reason === 'string' ? neutralise(body.reason) : 'unknown';
+        throw new PaymentRequiredError(
+          isIncentivRetry(body)
+            ? `The Incentiv payment was not accepted after ${n} presentations (last: ${reason}). ` +
+                'If it lands without a seat, the origin refunds it in full as a claim ' +
+                '(clubhouse_my_status lists claims). Calling this again signs a NEW payment.'
+            : `The Incentiv payment was refused (${reason}). Nothing more will be sent for it.`,
+          res.headers.get('PAYMENT-REQUIRED'),
+        );
+      }
 
       if (res.status === 402) {
         // ── Pay it, once ──────────────────────────────────────────────────
