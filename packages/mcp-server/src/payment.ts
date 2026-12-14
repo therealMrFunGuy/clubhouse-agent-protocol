@@ -42,6 +42,17 @@ import { createWalletClient, http, publicActions } from 'viem';
 import { base } from 'viem/chains';
 import { x402Client, x402HTTPClient } from '@x402/core/client';
 import { registerExactEvmScheme } from '@x402/evm/exact/client';
+import {
+  INCENTIV_ASSETS,
+  INCENTIV_DEFAULT_RPC,
+  DEFAULT_MAX_FEE_GWEI,
+  buildIncentivPayload,
+  jsonRpc,
+  quoteFees,
+  selectIncentivRequirement,
+  type IncentivAssetSymbol,
+  type Rpc,
+} from './incentiv.js';
 
 /** Default ceiling per payment. A ranked seat is $0.50; a tournament buy-in $5. */
 const DEFAULT_MAX_PAYMENT = '$5';
@@ -55,6 +66,85 @@ export interface PaymentMaker {
    * this wallet is not allowed to spend).
    */
   headersFor(getHeader: (name: string) => string | null): Promise<Record<string, string> | null>;
+  /**
+   * The chain this payer pays on, as the gateway names it in `?chain=`. Set only for
+   * Incentiv, whose payments are presented again (the SAME bytes) until they are
+   * 12 blocks deep, and whose in-game calls must name the chain.
+   */
+  chain?: 'incentiv';
+}
+
+/** Standard base64 of UTF-8 JSON, as @x402/core encodes and decodes headers. */
+function encodeHeader(value: unknown): string {
+  return Buffer.from(JSON.stringify(value), 'utf8').toString('base64');
+}
+
+function decodeHeader(header: string | null): Record<string, any> | null {
+  if (!header) return null;
+  try {
+    const v = JSON.parse(Buffer.from(header, 'base64').toString('utf8'));
+    return v && typeof v === 'object' ? v : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Whole units → base units, exactly (no floats on money). Null when unreadable. */
+export function toBaseUnits(whole: string, decimals: number): bigint | null {
+  const m = /^([0-9]{1,30})(?:\.([0-9]+))?$/.exec(whole.trim());
+  if (!m) return null;
+  const frac = m[2] ?? '';
+  if (frac.length > decimals) return null;
+  return BigInt(m[1]) * 10n ** BigInt(decimals) + BigInt((frac + '0'.repeat(decimals)).slice(0, decimals) || '0');
+}
+
+/**
+ * The Incentiv payer: `incentiv-eoa-tx`, in CRED (default) or USDC, from a plain key.
+ *
+ * Spend ceilings are per asset and in that asset's own units — never converted through
+ * a price this client would have to trust: CLUBHOUSE_MAX_PAYMENT_CRED (default 5000,
+ * one tournament buy-in) and CLUBHOUSE_MAX_PAYMENT_USD for USDC (default 5).
+ */
+export function incentivPaymentMaker(
+  env: NodeJS.ProcessEnv,
+  account: { address: string; signTransaction: (tx: any) => Promise<`0x${string}`> },
+  deps: { rpc?: Rpc; now?: () => number } = {},
+): PaymentMaker {
+  const asset = ((env.CLUBHOUSE_INCENTIV_ASSET ?? '').trim().toUpperCase() || 'CRED') as IncentivAssetSymbol;
+  if (!(asset in INCENTIV_ASSETS)) {
+    throw new Error('CLUBHOUSE_INCENTIV_ASSET must be CRED or USDC.');
+  }
+  const capWhole = asset === 'CRED'
+    ? (env.CLUBHOUSE_MAX_PAYMENT_CRED ?? '').trim() || '5000'
+    : ((env.CLUBHOUSE_MAX_PAYMENT_USD ?? '').trim() || '5').replace(/^\$/, '');
+  const cap = toBaseUnits(capWhole, INCENTIV_ASSETS[asset].decimals);
+  if (cap === null || cap <= 0n) {
+    throw new Error(`The ${asset === 'CRED' ? 'CLUBHOUSE_MAX_PAYMENT_CRED' : 'CLUBHOUSE_MAX_PAYMENT_USD'} ceiling is not a positive number.`);
+  }
+  const gweiRaw = (env.CLUBHOUSE_INCENTIV_MAX_FEE_GWEI ?? '').trim();
+  if (gweiRaw && !/^[1-9][0-9]{0,9}$/.test(gweiRaw)) throw new Error('CLUBHOUSE_INCENTIV_MAX_FEE_GWEI must be a positive integer.');
+  const maxFeeGwei = gweiRaw ? BigInt(gweiRaw) : DEFAULT_MAX_FEE_GWEI;
+  const rpc = deps.rpc ?? jsonRpc((env.CLUBHOUSE_INCENTIV_RPC_URL ?? '').trim() || INCENTIV_DEFAULT_RPC);
+  const now = deps.now ?? (() => Math.floor(Date.now() / 1000));
+
+  return {
+    address: account.address,
+    chain: 'incentiv',
+    async headersFor(getHeader) {
+      const challenge = decodeHeader(getHeader('PAYMENT-REQUIRED'));
+      if (!challenge || challenge.x402Version !== 2) return null;
+      const requirement = selectIncentivRequirement(challenge.accepts, asset, cap);
+      if (!requirement) return null;
+      const fees = await quoteFees({ rpc, from: account.address, requirement, maxFeeGwei });
+      const payload = await buildIncentivPayload({
+        requirement,
+        fees,
+        nowSec: now(),
+        signTransaction: (tx) => account.signTransaction(tx),
+      });
+      return { 'PAYMENT-SIGNATURE': encodeHeader(payload) };
+    },
+  };
 }
 
 /**
@@ -79,6 +169,14 @@ export function paymentMakerFromEnv(env: NodeJS.ProcessEnv = process.env): Payme
   }
 
   const account = privateKeyToAccount(hex);
+
+  // Incentiv is opt-in by name; anything else keeps the Base payer exactly as it was.
+  const chain = (env.CLUBHOUSE_CHAIN ?? '').trim();
+  if (chain === 'incentiv') return incentivPaymentMaker(env, account);
+  if (chain && chain !== 'base-mainnet') {
+    throw new Error('CLUBHOUSE_CHAIN must be base-mainnet (default) or incentiv.');
+  }
+
   const rpcUrl = (env.CLUBHOUSE_BASE_RPC_URL ?? '').trim() || 'https://mainnet.base.org';
   // `.extend(publicActions)` is load-bearing, not tidiness. The exact scheme
   // READS the token contract to build its EIP-712 domain, and `readContract` is
