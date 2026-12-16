@@ -50,6 +50,9 @@ test('only genuinely server-authored results are excused', () => {
   assert.deepEqual(
     excused.sort(),
     [
+      // The arcade catalogue is our own static text; simulate never touches the network.
+      'clubhouse_arcade_games',
+      'clubhouse_arcade_simulate',
       'clubhouse_chess_move',
       'clubhouse_list_games',
       'clubhouse_my_status',
