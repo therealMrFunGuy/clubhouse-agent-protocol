@@ -141,14 +141,24 @@ test('Incentiv with arcadeBase: a play is priced at exactly arcadeBase, in every
   assert.equal(incentivRequirements('/v1/matchmaking/queue', credOnly).length, 2);
 });
 
-test('arcadeBase is held to the same amount rule: malformed = no offer at all; null = absent', () => {
+test('arcadeBase is held to the same amount rule: malformed = that asset sells no play, seats still sell; null = absent', () => {
   for (const bad of ['0', '0.1', '-1', '1e20', '', ' 100000', '100000 ', 100000, true, {}, '0100000', '1'.repeat(79)]) {
-    assert.equal(offerFromSupported(incentivSupported({ arcadeBase: bad })), null, JSON.stringify(bad));
+    const offer = offerFromSupported(incentivSupported({ arcadeBase: bad }, { arcadeBase: '100000000000000000000' }));
+    assert.ok(offer, `${JSON.stringify(bad)}: the offer survives`);
+    assert.equal('arcadeBase' in offer.assets[0], false, JSON.stringify(bad));
+    // Never priced: only the well-formed asset is offered for a play.
+    assert.deepEqual(incentivRequirements('/v1/arcade/neural-tunnel/session', offer).map((x) => [x.asset, x.amount]), [[INC_CRED, '100000000000000000000']], JSON.stringify(bad));
+    // Seats and buy-ins sell in both assets as before.
+    assert.deepEqual(incentivRequirements('/v1/matchmaking/queue', offer).map((r) => r.amount), ['500000', '500000000000000000000']);
+    assert.deepEqual(incentivRequirements('/v1/tournaments/7/join', offer).map((r) => r.amount), ['5000000', '5000000000000000000000']);
   }
   const nul = offerFromSupported(incentivSupported({ arcadeBase: null }, { arcadeBase: '100000000000000000000' }));
   assert.ok(nul);
   assert.deepEqual(incentivRequirements('/v1/arcade/block-hopper/session', nul).map((x) => x.asset), [INC_CRED]);
   assert.equal('arcadeBase' in nul.assets[0], false);
+  // A malformed SEAT or buy-in price still refuses the whole offer, unchanged.
+  assert.equal(offerFromSupported(incentivSupported({ seatBase: '0.5', arcadeBase: '100000' })), null);
+  assert.equal(offerFromSupported(incentivSupported({ tournamentBase: '', arcadeBase: '100000' })), null);
   // Two schemes must agree on the arcade price too, like every other price.
   const a = incentivSupported({ arcadeBase: '100000' });
   const b = incentivSupported({ arcadeBase: '200000' });

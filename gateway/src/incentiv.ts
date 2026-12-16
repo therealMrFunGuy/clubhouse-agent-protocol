@@ -85,14 +85,13 @@ export function offerFromSupported(supported: unknown): IncentivOffer | null {
     if (typeof p !== 'string' || !ADDR.test(p) || !Array.isArray(list)) return null;
     const read = list.map((x: any) => ({
       address: x?.address, seatBase: x?.seatBase, tournamentBase: x?.tournamentBase,
-      // Absent (or null) = this asset sells no arcade play. Present = a decimal string
-      // of base units, held to the same rule as every other price.
-      ...(x?.arcadeBase === undefined || x?.arcadeBase === null ? {} : { arcadeBase: x.arcadeBase }),
+      // The arcade price is kept ONLY when it is a decimal string of base units held
+      // to the same rule as every other price. Absent, null or malformed, this asset
+      // sells no arcade play: a price we cannot read is never priced or guessed, and
+      // it costs only the play — the seat and buy-in prices beside it still sell.
+      ...(typeof x?.arcadeBase === 'string' && AMOUNT.test(x.arcadeBase) ? { arcadeBase: x.arcadeBase } : {}),
     }));
     if (!read.length || read.some((x: any) => typeof x.address !== 'string' || !ADDR.test(x.address) || !AMOUNT.test(String(x.seatBase)) || !AMOUNT.test(String(x.tournamentBase)))) return null;
-    // A malformed arcade price is an origin answer we cannot read, so it offers
-    // nothing, exactly as a malformed seat price does: refused, never dropped or guessed.
-    if (read.some((x: any) => 'arcadeBase' in x && (typeof x.arcadeBase !== 'string' || !AMOUNT.test(x.arcadeBase)))) return null;
     // Every scheme must describe the SAME pot and prices; disagreement is refused, not merged.
     if (payTo !== null && (payTo !== p.toLowerCase() || JSON.stringify(assets) !== JSON.stringify(read))) return null;
     payTo = p.toLowerCase();

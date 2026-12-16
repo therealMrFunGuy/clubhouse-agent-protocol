@@ -335,6 +335,29 @@ test('an asset the origin gives no arcadeBase is not offered for a play (and an 
   assert.equal((await post(worker, '/v1/arcade/pinball/session')).status, 404);
 });
 
+test('a MALFORMED arcadeBase: seats still list Incentiv; the play offers no Incentiv option and refuses an Incentiv payment before verify', async () => {
+  // Every asset's arcade price unreadable (a decimal, and a number instead of a string).
+  const assets = incentivAssets({ usdc: '0.10', cred: 100 });
+  const worker = await freshWorker(facilitator({ assets, verify: [paidVerdict(CRED_INC, ARCADE_CRED)] }));
+
+  const seat = acceptsOf(await post(worker, '/v1/matchmaking/queue', { body: '{"game":"chess"}' }))
+    .filter((a) => a.network === 'eip155:24101');
+  assert.deepEqual(seat.map((a) => [a.asset, a.amount]), [[USDC_INC, '500000'], [CRED_INC, SEAT_CRED]], 'seats keep selling on Incentiv');
+
+  const arcade = acceptsOf(await post(worker, ARCADE));
+  assert.ok(arcade.length > 0);
+  for (const a of arcade) assert.equal(a.network, 'eip155:8453', 'a price we cannot read is never offered');
+
+  origin.calls = [];
+  for (const amount of [ARCADE_CRED, '100', SEAT_CRED]) {
+    const requirement = { scheme: 'incentiv-eoa-tx', network: 'eip155:24101', asset: CRED_INC, amount, payTo: INCENTIV_POT, maxTimeoutSeconds: 120, extra: { paymentFlow: 'upfront' } };
+    const res = await post(worker, ARCADE, { payment: await incentivPayment(requirement) });
+    assert.equal(res.status, 402);
+    assert.match((await res.json()).error, /not accepted on this route/);
+  }
+  assert.deepEqual(origin.calls.filter((c) => c.path !== '/facilitator/supported'), [], 'no verify, no session, no settle');
+});
+
 test('with arcadeBase but INCENTIV_X402 off: no Incentiv option, and the origin is not asked for one', async () => {
   const worker = await freshWorker(facilitator({ assets: incentivAssets({ usdc: ARCADE_USDC, cred: ARCADE_CRED }) }));
   const { INCENTIV_X402: _off, ...env } = ENV;
