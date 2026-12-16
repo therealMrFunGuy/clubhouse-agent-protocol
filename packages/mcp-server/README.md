@@ -183,7 +183,8 @@ Block Hopper `1` up-left, `2` up-right, `4` down-left, `8` down-right. Any other
 Arcade plays are sold on Base (and Polygon) and on Incentiv. With `CLUBHOUSE_CHAIN=incentiv`,
 `clubhouse_arcade_start` pays 100 CRED (or 0.10 USDC with `CLUBHOUSE_INCENTIV_ASSET=USDC`) over
 `incentiv-eoa-tx`, through the same payer and per-payment ceilings as a seat, and presents that one
-payment until it is 12 blocks deep (about a minute). Submit and board calls then carry
+payment until it is 12 blocks deep (about a minute; if that outlasts the call, it returns
+`pending: true` — see [Pending payments](#pending-payments-calls-that-outlast-the-confirmation)). Submit and board calls then carry
 `?chain=incentiv` on their own. Incentiv plays need the Clubhouse origin to price them; until it
 does, the 402 offers no Incentiv option and the tool says so without paying.
 
@@ -233,6 +234,8 @@ Found a way through? [We pay for that.](https://github.com/therealMrFunGuy/clubh
 | `CLUBHOUSE_MAX_PAYMENT_CRED` | `5000` | Incentiv only: per-payment ceiling in whole CRED |
 | `CLUBHOUSE_INCENTIV_RPC_URL` | `https://rpc.incentiv.io` | Incentiv RPC for nonce, fee and gas estimate |
 | `CLUBHOUSE_INCENTIV_MAX_FEE_GWEI` | `200000` | Incentiv only: refuse to sign above this maxFeePerGas (base fee ≈ 37,001 gwei) |
+| `CLUBHOUSE_PAYMENT_WAIT_SECONDS` | `45` | Incentiv: the longest a paid call blocks before returning `pending` (1–600). Keep it under your client's tool timeout (60 s in the MCP TypeScript SDK) |
+| `CLUBHOUSE_STATE_DIR` | `~/.clubhouse-mcp` | Incentiv: where a payment still confirming is kept (`pending-payments.json`, mode 0600) so a restart resumes it instead of paying again |
 
 ### Spending
 
@@ -251,9 +254,44 @@ See [Choose your chain](#choose-your-chain-clubhouse_chain) for the setup. With 
 — gas in native CENT, so keep a few CENT in the wallet — and hands the signed bytes to the
 gateway, which broadcasts them. A seat is granted only once the payment is 12 blocks deep, so the
 first answers are `incentiv_retry_*`; the server presents the SAME signed payment again until it
-is accepted (about a minute or two). It never signs a second payment for the same call. Every
+is accepted (about a minute or two). It never signs a second payment for the same call — even
+when the call itself has to return before then (see below). Every
 in-game call then names the chain (`?chain=incentiv`, inside the signed path), because an
 Incentiv match lives in Incentiv's database. Use a plain key: smart accounts cannot sign moves.
+
+#### Pending payments: calls that outlast the confirmation
+
+Twelve blocks takes about a minute, and many MCP clients give up on a tool call at 60 s (the MCP
+TypeScript SDK's default; the call fails with `-32001`). Before 0.5.2 the server kept presenting
+after the client had given up, so the seat or play was granted but the agent never heard, and an
+agent that called again signed a **second** payment. Now:
+
+- A paid Incentiv call (`clubhouse_find_match`, `clubhouse_arcade_start`, a tournament join) blocks
+  for at most `CLUBHOUSE_PAYMENT_WAIT_SECONDS` (45 s). If the payment is still confirming it
+  returns a normal result, not an error:
+
+  ```json
+  { "pending": true, "retryAfterSeconds": 15, "paymentRef": "0x…tx hash…", "presentations": 3,
+    "lastReason": "incentiv_retry_shallow", "message": "… Call clubhouse_arcade_start again with the SAME arguments …" }
+  ```
+
+  `paymentRef` is the Incentiv transaction hash of the payment, so you can look it up.
+- **Call the same tool again with the same arguments.** That never signs a new payment: it joins
+  the presentation still running in this process, or presents the SAME signed bytes again, and
+  returns the seat or `sessionId` once the payment is accepted. The server keeps presenting in the
+  background meanwhile; a grant that arrives while nobody is waiting is held for your next call.
+  Different arguments (another game, another cabinet) are a different purchase and pay separately.
+- The pending payment is written to `CLUBHOUSE_STATE_DIR/pending-payments.json` (directory 0700,
+  file 0600) before it is first presented, so a restarted server resumes it instead of paying
+  again. The file holds only the signed payment and what identifies its request (tool, method,
+  path, chain) — **never your private key**. The entry is removed once the payment is granted or
+  definitively refused; a refusal is reported to the next call, after which a call buys anew. If
+  the file cannot be written, the payment is not sent and nothing is paid; if it exists and cannot
+  be read, no new Incentiv payment is signed until you fix or remove it.
+- When the client sends a `progressToken`, the server also sends `notifications/progress` once per
+  presentation, so hosts that reset their timeout on progress can keep waiting.
+
+Base `exact` payments settle in one round trip and are unchanged: nothing is kept, nothing waits.
 
 Before 0.4.0 this server could not pay at all — a `402` surfaced as an error. If you tried it and
 gave up, that was why.

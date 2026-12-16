@@ -31,6 +31,7 @@ import {
 } from '../dist/incentiv.js';
 import { incentivPaymentMaker, paymentMakerFromEnv, toBaseUnits } from '../dist/payment.js';
 import { ClubhouseApi, PaymentRequiredError } from '../dist/api.js';
+import { PaymentPendingError } from '../dist/pending.js';
 
 // Throwaway key — never funded, not derived from anything real.
 const KEY = '0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d';
@@ -310,12 +311,21 @@ test('a final refusal stops at once: no new payment, no more presentations', asy
   assert.equal(payer.calls, 1);
 });
 
-test('presentations are bounded, and giving up never signs a second payment', async () => {
-  const fetchImpl = fakeFetch([{ status: 402, headers: CHALLENGE }, retry('incentiv_retry_pending'), retry('incentiv_retry_pending'), retry('incentiv_retry_pending')]);
+test('presentations are bounded, and pausing never signs a second payment: the next call resumes the same one', async () => {
+  const fetchImpl = fakeFetch([
+    { status: 402, headers: CHALLENGE },
+    retry('incentiv_retry_pending'), retry('incentiv_retry_pending'), retry('incentiv_retry_pending'),
+    { status: 200, body: { status: 'queued' } },
+  ]);
   const payer = countingPayer();
   const api = new ClubhouseApi({ payer, fetchImpl, sleep: async () => {}, maxPresentations: 3 });
-  await assert.rejects(api.post('/v1/matchmaking/queue', {}), /after 3 presentations/);
+  // Not refused, so it may still land: "pending", and the payment is kept.
+  await assert.rejects(api.post('/v1/matchmaking/queue', {}), (e) => e instanceof PaymentPendingError && e.paused && /after 3 presentations/.test(e.message));
   assert.equal(fetchImpl.calls.length, 4);
+  const out = await api.post('/v1/matchmaking/queue', {});
+  assert.equal(out.status, 'queued');
+  assert.equal(fetchImpl.calls.length, 5, 'no new probe: straight to presenting the kept payment');
+  assert.equal(fetchImpl.calls[4].headers['PAYMENT-SIGNATURE'], 'signed-1');
   assert.equal(payer.calls, 1);
 });
 

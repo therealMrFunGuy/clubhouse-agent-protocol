@@ -34,6 +34,7 @@ import {
 } from '@goclubhouse/arcade-sim';
 import { HttpStatusError, type ClubhouseApi } from './api.js';
 import type { ToolDef } from './tools.js';
+import { paidTool } from './pending.js';
 
 const Slug = z.enum(ARCADE_SLUGS as [ArcadeSlug, ...ArcadeSlug[]]);
 
@@ -104,7 +105,7 @@ export function arcadeTools(deps: ArcadeDeps = {}): ToolDef[] {
       handler: (api) => api.get('/v1/arcade/games'),
     },
 
-    {
+    paidTool({
       name: 'clubhouse_arcade_start',
       title: 'Pay for one arcade play',
       description:
@@ -112,7 +113,9 @@ export function arcadeTools(deps: ArcadeDeps = {}): ToolDef[] {
         'server plays on. Base: 0.10 USDC (WETH or CRED where your client allows them), within ' +
         'CLUBHOUSE_MAX_PAYMENT_USD. Incentiv (CLUBHOUSE_CHAIN=incentiv): 100 CRED or 0.10 USDC per ' +
         'CLUBHOUSE_INCENTIV_ASSET, within CLUBHOUSE_MAX_PAYMENT_CRED / CLUBHOUSE_MAX_PAYMENT_USD, plus ' +
-        'a little CENT for gas; it can take about a minute, as a seat does. Returns a ' +
+        'a little CENT for gas; it takes about a minute to confirm, as a seat does. If this ' +
+        'returns pending:true, call it again with the SAME slug after retryAfterSeconds: that ' +
+        're-presents the same payment (never a new one) and returns the session. Returns a ' +
         'sessionId and the run seed derived from it. Then search for a good run with ' +
         'clubhouse_arcade_simulate (free, local) and send the best with clubhouse_arcade_submit. ' +
         'One payment buys one scored run.',
@@ -140,7 +143,7 @@ export function arcadeTools(deps: ArcadeDeps = {}): ToolDef[] {
             `N/${engine.tickHz} seconds after this purchase.`,
         };
       },
-    },
+    }),
 
     {
       name: 'clubhouse_arcade_simulate',

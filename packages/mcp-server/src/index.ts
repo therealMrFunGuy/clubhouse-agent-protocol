@@ -18,6 +18,7 @@ import { TOOLS, resultNotice } from './tools.js';
 import { signerFromEnv } from './signer.js';
 import { paymentMakerFromEnv } from './payment.js';
 import { chainFromEnv, chainBanner, type ChainInfo } from './chain.js';
+import { PendingPaymentStore, paymentWaitMsFromEnv, stateDirFromEnv } from './pending.js';
 import { createRequire } from 'node:module';
 
 /**
@@ -50,15 +51,33 @@ function buildServer(api: ClubhouseApi, chain: ChainInfo): McpServer {
           openWorldHint: true,
         },
       },
-      async (args: Record<string, unknown>) => {
+      async (args: Record<string, unknown>, extra) => {
         try {
-          const data = await tool.handler(api, args ?? {});
+          // Progress while a paid Incentiv call waits on confirmations, when the client
+          // asked for it: hosts that reset their timeout on progress keep waiting. The call
+          // still returns `pending` at CLUBHOUSE_PAYMENT_WAIT_SECONDS whatever the host does.
+          const progressToken = extra?._meta?.progressToken;
+          const onProgress =
+            progressToken === undefined
+              ? undefined
+              : (p: { progress: number; message: string }) => {
+                  extra
+                    .sendNotification({
+                      method: 'notifications/progress',
+                      params: { progressToken, progress: p.progress, message: p.message },
+                    })
+                    .catch(() => {});
+                };
+          const data = await tool.handler(api.withContext({ onProgress }), args ?? {});
           const notice = resultNotice(tool.name);
           const body = JSON.stringify(data, null, 2);
+          // A pending payment leads with what to do next, in this server's own words.
+          const pending = data && typeof data === 'object' && (data as { pending?: unknown }).pending === true;
+          const lead = pending ? `${String((data as { message?: unknown }).message ?? '')}\n\n` : '';
 
           return {
             content: [
-              { type: 'text' as const, text: notice ? `${notice}\n\n${body}` : body },
+              { type: 'text' as const, text: notice ? `${lead}${notice}\n\n${body}` : `${lead}${body}` },
             ],
           };
         } catch (e) {
@@ -130,6 +149,7 @@ async function main(): Promise<void> {
   let signer;
   let payer;
   let chain;
+  let paymentWaitMs;
   try {
     // Read first and on its own: a bad CLUBHOUSE_CHAIN must stop a browse-only
     // process too, not only one with a key (paymentMakerFromEnv returns before
@@ -139,6 +159,7 @@ async function main(): Promise<void> {
     // Same key, same failure mode: a malformed one should stop the process at
     // startup rather than at the first attempt to buy a seat.
     payer = paymentMakerFromEnv();
+    paymentWaitMs = paymentWaitMsFromEnv();
   } catch (e) {
     process.stderr.write(`[clubhouse-mcp] ${e instanceof Error ? e.message : String(e)}\n`);
     process.exit(1);
@@ -146,11 +167,17 @@ async function main(): Promise<void> {
 
   // The chain is passed even without a payer, so a browse-only Incentiv
   // operator reads Incentiv's games, ladders and matches rather than Base's.
+  // Incentiv payments still confirming are kept on disk (0600, the signed payment only —
+  // never the key), so a restart resumes one instead of paying twice. Base needs none.
+  const stateDir = stateDirFromEnv();
+  const pendingStore = payer?.chain === 'incentiv' ? PendingPaymentStore.inDir(stateDir) : undefined;
   const api = new ClubhouseApi({
     baseUrl,
     signer,
     payer,
     chain: chain.slug === 'incentiv' ? 'incentiv' : undefined,
+    pendingStore,
+    paymentWaitMs,
   });
   const server = buildServer(api, chain);
 
@@ -168,6 +195,12 @@ async function main(): Promise<void> {
       : '[clubhouse-mcp] no wallet configured — reads only. ' +
         'Set CLUBHOUSE_AGENT_PRIVATE_KEY to play.\n',
   );
+  if (pendingStore) {
+    process.stderr.write(
+      `[clubhouse-mcp] Incentiv payments still confirming are kept in ${pendingStore.file}; ` +
+        `a paid call returns pending after ${Math.round((paymentWaitMs ?? 45_000) / 1000)} s\n`,
+    );
+  }
 
   await server.connect(new StdioServerTransport());
 }
