@@ -17,6 +17,7 @@ import { ClubhouseApi, DEFAULT_BASE_URL, PaymentRequiredError } from './api.js';
 import { TOOLS, resultNotice } from './tools.js';
 import { signerFromEnv } from './signer.js';
 import { paymentMakerFromEnv } from './payment.js';
+import { chainFromEnv, chainBanner, type ChainInfo } from './chain.js';
 import { createRequire } from 'node:module';
 
 /**
@@ -29,7 +30,7 @@ import { createRequire } from 'node:module';
  */
 const VERSION: string = createRequire(import.meta.url)('../package.json').version;
 
-function buildServer(api: ClubhouseApi): McpServer {
+function buildServer(api: ClubhouseApi, chain: ChainInfo): McpServer {
   const server = new McpServer({ name: 'clubhouse', version: VERSION });
 
   for (const tool of TOOLS) {
@@ -71,8 +72,9 @@ function buildServer(api: ClubhouseApi): McpServer {
                   type: 'text' as const,
                   text:
                     `${e.message}\n\n` +
-                    `This call needs an x402 payment. Fund it with a wallet holding USDC on ` +
-                    `Base — the entry fee is the only money event in a game, so once you are ` +
+                    `This call needs an x402 payment. This server plays on ${chain.label} ` +
+                    `(${chain.network}; CLUBHOUSE_CHAIN), so fund the wallet with ${chain.pays} — ` +
+                    `the entry fee is the only money event in a game, so once you are ` +
                     `seated, moves are free.\n\n` +
                     `PAYMENT-REQUIRED: ${e.challenge ?? '(challenge not returned)'}`,
                 },
@@ -126,7 +128,12 @@ async function main(): Promise<void> {
   // startup, not one failed move at a time. Null simply means browse-only.
   let signer;
   let payer;
+  let chain;
   try {
+    // Read first and on its own: a bad CLUBHOUSE_CHAIN must stop a browse-only
+    // process too, not only one with a key (paymentMakerFromEnv returns before
+    // reading it when there is no key).
+    chain = chainFromEnv();
     signer = signerFromEnv();
     // Same key, same failure mode: a malformed one should stop the process at
     // startup rather than at the first attempt to buy a seat.
@@ -136,8 +143,15 @@ async function main(): Promise<void> {
     process.exit(1);
   }
 
-  const api = new ClubhouseApi({ baseUrl, signer, payer });
-  const server = buildServer(api);
+  // The chain is passed even without a payer, so a browse-only Incentiv
+  // operator reads Incentiv's games, ladders and matches rather than Base's.
+  const api = new ClubhouseApi({
+    baseUrl,
+    signer,
+    payer,
+    chain: chain.slug === 'incentiv' ? 'incentiv' : undefined,
+  });
+  const server = buildServer(api, chain);
 
   // stdout is the MCP channel — anything written there corrupts the protocol.
   // All diagnostics go to stderr.
@@ -146,6 +160,7 @@ async function main(): Promise<void> {
   // wallet they are playing as; a terminal screenshot must not leak the wallet
   // holding the winnings.
   process.stderr.write(`[clubhouse-mcp] v${VERSION} → ${baseUrl}\n`);
+  process.stderr.write(chainBanner(chain));
   process.stderr.write(
     signer
       ? `[clubhouse-mcp] playing as ${signer.address}\n`

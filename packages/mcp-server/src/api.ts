@@ -186,7 +186,10 @@ export class ClubhouseApi {
           // required" to an operator who has already funded the wallet.
           throw new PaymentRequiredError(
             'Payment required, and this challenge could not be paid: it is over ' +
-              'CLUBHOUSE_MAX_PAYMENT_USD, names an asset this wallet may not spend, ' +
+              (this.chain === 'incentiv'
+                ? 'CLUBHOUSE_MAX_PAYMENT_CRED / CLUBHOUSE_MAX_PAYMENT_USD, offers no ' +
+                  'CLUBHOUSE_INCENTIV_ASSET payment on Incentiv, '
+                : 'CLUBHOUSE_MAX_PAYMENT_USD, names an asset this wallet may not spend, ') +
               'or uses a scheme this client does not implement.',
             res.headers.get('PAYMENT-REQUIRED'),
           );
@@ -195,10 +198,14 @@ export class ClubhouseApi {
         throw new PaymentRequiredError(
           this.payer
             ? 'Payment required. The payment was signed and still refused — the ' +
-                'wallet may be short of USDC on Base, or the price changed between ' +
-                'the challenge and the retry.'
-            : 'Payment required. Set CLUBHOUSE_AGENT_PRIVATE_KEY to a Base-mainnet ' +
-                'key funded with USDC and this call will pay for itself.',
+                `wallet may be short of ${this.chain === 'incentiv' ? 'the seat asset or CENT for gas on Incentiv' : 'USDC on Base'}, ` +
+                'or the price changed between the challenge and the retry.'
+            : this.chain === 'incentiv'
+              ? 'Payment required. Set CLUBHOUSE_AGENT_PRIVATE_KEY to a plain (EOA) key funded on ' +
+                'Incentiv with CRED (or USDC) plus a few CENT for gas, and this call will pay for itself.'
+              : 'Payment required. Set CLUBHOUSE_AGENT_PRIVATE_KEY to a Base-mainnet ' +
+                'key funded with USDC and this call will pay for itself. (Playing on ' +
+                'Incentiv? Set CLUBHOUSE_CHAIN=incentiv.)',
           res.headers.get('PAYMENT-REQUIRED'),
         );
       }

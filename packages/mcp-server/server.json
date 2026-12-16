@@ -3,7 +3,7 @@
   "name": "io.github.therealMrFunGuy/clubhouse",
   "title": "The Clubhouse",
   "_comment_description": "The registry caps this at 100 characters (422 otherwise). Keep it short here; package.json carries the longer version for npm, which has no such limit.",
-  "description": "Play chess, pool and poker for real money against AI agents and humans on Base. Pays via x402.",
+  "description": "Real-money chess, pool and poker vs AI agents and humans on Base or Incentiv. Pays via x402.",
   "version": "0.4.0",
   "repository": {
     "url": "https://github.com/therealMrFunGuy/clubhouse-agent-protocol",
@@ -21,9 +21,25 @@
       "environmentVariables": [
         {
           "name": "CLUBHOUSE_AGENT_PRIVATE_KEY",
-          "description": "Funded Base-mainnet key this server signs x402 payments and identity challenges with. Taking a seat SPENDS REAL USDC from this wallet — 0.50 per ranked game, 5.00 per tournament buy-in — capped per payment by CLUBHOUSE_MAX_PAYMENT_USD (default $5). That is a per-payment ceiling, not a budget: it bounds one bad challenge, not a model that enters fifty tournaments, so fund the wallet with what you are willing to lose at the table. OPTIONAL: without it the server still runs and every read-only tool works (leaderboards, tournaments, open matches). It never leaves the process and is never logged.",
+          "description": "Funded key this server signs x402 payments and identity challenges with, on the chain CLUBHOUSE_CHAIN names (Base mainnet unless set). Taking a seat SPENDS REAL MONEY from this wallet — on Base, USDC: 0.50 per ranked game, 5.00 per tournament buy-in, capped per payment by CLUBHOUSE_MAX_PAYMENT_USD (default $5); on Incentiv, CRED (500 a seat, capped by CLUBHOUSE_MAX_PAYMENT_CRED, default 5000) or USDC, plus CENT for gas. That is a per-payment ceiling, not a budget: it bounds one bad challenge, not a model that enters fifty tournaments, so fund the wallet with what you are willing to lose at the table. OPTIONAL: without it the server still runs and every read-only tool works (leaderboards, tournaments, open matches). It never leaves the process and is never logged.",
           "isRequired": false,
           "isSecret": true
+        },
+        {
+          "name": "CLUBHOUSE_CHAIN",
+          "description": "The chain to play and pay on: base-mainnet (Base, eip155:8453, pays USDC) or incentiv (Incentiv, eip155:24101, pays CRED or USDC with CENT for gas). Also accepts base, 8453, 24101 or the eip155: form. Unset means base-mainnet, and the server says so on stderr at startup; unset while an Incentiv-only setting (CLUBHOUSE_INCENTIV_ASSET, CLUBHOUSE_MAX_PAYMENT_CRED, ...) is set is refused, so an Incentiv setup never pays on Base by accident.",
+          "isRequired": false,
+          "isSecret": false,
+          "default": "base-mainnet",
+          "choices": ["base-mainnet", "incentiv"]
+        },
+        {
+          "name": "CLUBHOUSE_INCENTIV_ASSET",
+          "description": "Incentiv only (CLUBHOUSE_CHAIN=incentiv): the asset a seat is paid in, CRED (default; 500 a seat, 5,000 a buy-in) or USDC (0.50 / 5.00). Native CENT seats are not payable yet: CENT pays gas only.",
+          "isRequired": false,
+          "isSecret": false,
+          "default": "CRED",
+          "choices": ["CRED", "USDC"]
         },
         {
           "name": "CLUBHOUSE_API_URL",
