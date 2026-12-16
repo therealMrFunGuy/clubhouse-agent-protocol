@@ -215,6 +215,18 @@ export function sha256Hex(s: string): string {
  * Thrown by the API client when a paid Incentiv call is still confirming at the end of
  * its wait. NOT a failure: the payment is kept and the next identical call collects it.
  */
+/**
+ * Pending results THIS server built (toResult). Only these may lead a tool's text with their own
+ * `message`, ahead of the untrusted-data notice. A gateway or origin answer that happens to say
+ * `pending: true` is a plain object, never in this set, so it stays inside the framed body.
+ */
+const LOCAL_PENDING = new WeakSet<object>();
+
+/** Whether `x` is a pending result this process built (not one read off the network). */
+export function isLocalPendingResult(x: unknown): x is { pending: true; message: string } {
+  return typeof x === 'object' && x !== null && LOCAL_PENDING.has(x);
+}
+
 export class PaymentPendingError extends Error {
   constructor(
     readonly paymentRef: string | null,
@@ -233,7 +245,7 @@ export class PaymentPendingError extends Error {
 
   /** The structured result a paid tool returns instead of blocking. */
   toResult(tool: string): Record<string, unknown> {
-    return {
+    const result: Record<string, unknown> = {
       pending: true,
       retryAfterSeconds: this.retryAfterSeconds,
       paymentRef: this.paymentRef,
@@ -248,6 +260,8 @@ export class PaymentPendingError extends Error {
           ? 'This server has paused presenting it; the next call resumes.'
           : 'This server keeps presenting it meanwhile; a grant that arrives first is held for your next call.'),
     };
+    LOCAL_PENDING.add(result);
+    return result;
   }
 }
 

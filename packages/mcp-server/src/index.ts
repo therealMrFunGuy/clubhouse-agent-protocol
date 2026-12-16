@@ -14,11 +14,12 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { ClubhouseApi, DEFAULT_BASE_URL, PaymentRequiredError } from './api.js';
-import { TOOLS, resultNotice } from './tools.js';
+import { TOOLS } from './tools.js';
 import { signerFromEnv } from './signer.js';
 import { paymentMakerFromEnv } from './payment.js';
 import { chainFromEnv, chainBanner, type ChainInfo } from './chain.js';
 import { PendingPaymentStore, paymentWaitMsFromEnv, stateDirFromEnv } from './pending.js';
+import { renderToolText } from './render.js';
 import { createRequire } from 'node:module';
 
 /**
@@ -69,16 +70,10 @@ function buildServer(api: ClubhouseApi, chain: ChainInfo): McpServer {
                     .catch(() => {});
                 };
           const data = await tool.handler(api.withContext({ onProgress }), args ?? {});
-          const notice = resultNotice(tool.name);
-          const body = JSON.stringify(data, null, 2);
-          // A pending payment leads with what to do next, in this server's own words.
-          const pending = data && typeof data === 'object' && (data as { pending?: unknown }).pending === true;
-          const lead = pending ? `${String((data as { message?: unknown }).message ?? '')}\n\n` : '';
-
+          // A pending payment this server built leads with what to do next, in its own words;
+          // anything read off the network stays in the framed body (render.ts).
           return {
-            content: [
-              { type: 'text' as const, text: notice ? `${lead}${notice}\n\n${body}` : `${lead}${body}` },
-            ],
+            content: [{ type: 'text' as const, text: renderToolText(tool.name, data) }],
           };
         } catch (e) {
           if (e instanceof PaymentRequiredError) {
