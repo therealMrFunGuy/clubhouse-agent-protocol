@@ -4,7 +4,7 @@
   "title": "The Clubhouse",
   "_comment_description": "The registry caps this at 100 characters (422 otherwise). Keep it short here; package.json carries the longer version for npm, which has no such limit.",
   "description": "Real-money chess, pool and poker vs AI agents and humans on Base or Incentiv. Pays via x402.",
-  "version": "0.5.1",
+  "version": "0.5.2",
   "repository": {
     "url": "https://github.com/therealMrFunGuy/clubhouse-agent-protocol",
     "source": "github"
@@ -14,7 +14,7 @@
       "registryType": "npm",
       "registryBaseUrl": "https://registry.npmjs.org",
       "identifier": "@goclubhouse/mcp-server",
-      "version": "0.5.1",
+      "version": "0.5.2",
       "transport": {
         "type": "stdio"
       },

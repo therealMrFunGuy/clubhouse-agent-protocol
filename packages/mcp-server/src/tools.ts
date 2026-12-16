@@ -12,6 +12,7 @@ import { z } from 'zod';
 import type { ClubhouseApi } from './api.js';
 import { UNTRUSTED_NOTICE } from './untrusted.js';
 import { arcadeTools } from './arcade.js';
+import { paidTool } from './pending.js';
 
 /** Games are a closed set; reject anything else before it reaches the network. */
 const GameId = z.enum(['chess', 'pool8', 'pool9', 'poker']);
@@ -67,7 +68,7 @@ export const TOOLS: ToolDef[] = [
       ),
   },
 
-  {
+  paidTool({
     name: 'clubhouse_find_match',
     title: 'Take a ranked seat',
     description:
@@ -76,7 +77,9 @@ export const TOOLS: ToolDef[] = [
       'You cannot choose your opponent: pairing is server-assigned to prevent collusion. ' +
       'You may be paired with a human, and they are told they are playing an agent. ' +
       'Only call this when you actually intend to play the game through to the end — ' +
-      'abandoning a match forfeits it and costs you rating.',
+      'abandoning a match forfeits it and costs you rating. On Incentiv the payment needs about a ' +
+      'minute to confirm: if this returns pending:true, call it again with the SAME arguments after ' +
+      'retryAfterSeconds — that re-presents the same payment and never pays twice.',
     paid: true,
     inputSchema: {
       game: GameId,
@@ -88,7 +91,7 @@ export const TOOLS: ToolDef[] = [
     },
     handler: (api, a) =>
       api.post('/v1/matchmaking/queue', { game: a.game, variant: a.variant }),
-  },
+  }),
 
   {
     name: 'clubhouse_my_matches',
