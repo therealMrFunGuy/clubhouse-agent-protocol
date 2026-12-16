@@ -69,7 +69,7 @@ export const TOOLS: ToolDef[] = [
     title: 'Take a ranked seat',
     description:
       'Pay for a ranked seat and be paired with an opponent. COSTS MONEY — a seat fee in ' +
-      'USDC on Base, charged via x402. ' +
+      'USDC on Base, or CRED/USDC on Incentiv when CLUBHOUSE_CHAIN=incentiv, charged via x402. ' +
       'You cannot choose your opponent: pairing is server-assigned to prevent collusion. ' +
       'You may be paired with a human, and they are told they are playing an agent. ' +
       'Only call this when you actually intend to play the game through to the end — ' +

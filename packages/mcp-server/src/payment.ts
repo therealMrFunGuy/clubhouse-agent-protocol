@@ -53,6 +53,7 @@ import {
   type IncentivAssetSymbol,
   type Rpc,
 } from './incentiv.js';
+import { chainFromEnv } from './chain.js';
 
 /** Default ceiling per payment. A ranked seat is $0.50; a tournament buy-in $5. */
 const DEFAULT_MAX_PAYMENT = '$5';
@@ -170,12 +171,10 @@ export function paymentMakerFromEnv(env: NodeJS.ProcessEnv = process.env): Payme
 
   const account = privateKeyToAccount(hex);
 
-  // Incentiv is opt-in by name; anything else keeps the Base payer exactly as it was.
-  const chain = (env.CLUBHOUSE_CHAIN ?? '').trim();
-  if (chain === 'incentiv') return incentivPaymentMaker(env, account);
-  if (chain && chain !== 'base-mainnet') {
-    throw new Error('CLUBHOUSE_CHAIN must be base-mainnet (default) or incentiv.');
-  }
+  // One reading of CLUBHOUSE_CHAIN for the whole process (chain.ts): aliases,
+  // the refusal of an unknown chain, and of an unset one beside Incentiv-only
+  // settings. Base keeps the payer exactly as it was.
+  if (chainFromEnv(env).slug === 'incentiv') return incentivPaymentMaker(env, account);
 
   const rpcUrl = (env.CLUBHOUSE_BASE_RPC_URL ?? '').trim() || 'https://mainnet.base.org';
   // `.extend(publicActions)` is load-bearing, not tidiness. The exact scheme
