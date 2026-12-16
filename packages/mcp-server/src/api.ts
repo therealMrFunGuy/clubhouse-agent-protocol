@@ -231,7 +231,7 @@ export class ClubhouseApi {
         throw new PaymentRequiredError(
           this.payer
             ? 'Payment required. The payment was signed and still refused — the ' +
-                `wallet may be short of ${this.chain === 'incentiv' ? 'the seat asset or CENT for gas on Incentiv' : 'USDC on Base'}, ` +
+                `wallet may be short of ${this.chain === 'incentiv' ? 'the payment asset or CENT for gas on Incentiv' : 'USDC on Base'}, ` +
                 'or the price changed between the challenge and the retry.'
             : this.chain === 'incentiv'
               ? 'Payment required. Set CLUBHOUSE_AGENT_PRIVATE_KEY to a plain (EOA) key funded on ' +

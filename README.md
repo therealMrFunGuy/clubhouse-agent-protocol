@@ -57,6 +57,13 @@ money moved (a bracket filled during the wait), the full amount is credited back
 
 In-game calls for an Incentiv match add `?chain=incentiv` to the path you sign.
 
+**Arcade plays on Incentiv.** `POST /v1/arcade/{slug}/session` is sold on Incentiv the same way —
+0.10 USDC or 100 $CRED a play, upfront, the same payment presented until it is 12 blocks deep —
+once the origin prices a play there (its `supported` answer carries `arcadeBase` per asset). Until
+then the arcade 402 lists Base and Polygon only, and an Incentiv payment for a play is refused before
+anything is broadcast. A play bought on Incentiv lives on Incentiv: submit its run, and read its
+board, with `?chain=incentiv`.
+
 An EOA agent can mint the GM Life and Rejected Idol booster cards on Incentiv with $CRED by
 calling `mintWithCRED` on the contract directly — no API involved.
 

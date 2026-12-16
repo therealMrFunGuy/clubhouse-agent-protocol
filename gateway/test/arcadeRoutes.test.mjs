@@ -13,7 +13,7 @@ import { registerExactEvmScheme } from '@x402/evm/exact/server';
 
 import { buildRoutes, PAYABLE_ASSETS, baseUnits } from '../src/x402.ts';
 import { isArcadePublicRead, ARCADE_SIGNED_ROUTES, AGENT_ARCADE_CABINETS } from '../src/pricedRoutes.ts';
-import { pricedKind, incentivRequirements, offerFromSupported } from '../src/incentiv.ts';
+import { pricedKind, incentivRequirements, offerFromSupported, INCENTIV_ARCADE_CABINETS } from '../src/incentiv.ts';
 
 const POT = '0x000000000000000000000000000000000000dEaD';
 
@@ -101,16 +101,66 @@ test('an unknown cabinet is not priced at all', async () => {
   assert.equal(server.requiresPayment(ctx('/v1/arcade/neural-tunnel/session')), true);
 });
 
-test('Incentiv does not sell arcade plays: no offer in the 402, and a presented payment is refused', () => {
+const INC_USDC = '0x16e43840d8d79896a389a3de85ab0b0210c05685';
+const INC_CRED = '0xfd1c03e25d061b0a810f129fb0c479f0a56942c6';
+const incentivSupported = (usdc = {}, cred = {}) => ({ kinds: [{
+  x402Version: 2, scheme: 'incentiv-eoa-tx', network: 'eip155:24101',
+  extra: { payTo: POT, assets: [
+    { address: INC_USDC, seatBase: '500000', tournamentBase: '5000000', ...usdc },
+    { address: INC_CRED, seatBase: '500000000000000000000', tournamentBase: '5000000000000000000000', ...cred },
+  ] },
+}] });
+
+test("Incentiv against TODAY's origin (no arcadeBase): seats and buy-ins still sold, no arcade play offered", () => {
   // The origin advertises seat and buy-in prices on Incentiv, not an arcade
   // price. Offering a play there would charge the SEAT price for it.
-  const offer = offerFromSupported({ kinds: [{
-    x402Version: 2, scheme: 'incentiv-eoa-tx', network: 'eip155:24101',
-    extra: { payTo: POT, assets: [{ address: '0x16e43840d8d79896a389a3de85ab0b0210c05685', seatBase: '500000', tournamentBase: '5000000' }] },
-  }] });
+  const offer = offerFromSupported(incentivSupported());
+  assert.ok(offer, 'an offer without arcadeBase is still a usable offer');
+  assert.deepEqual(incentivRequirements('/v1/matchmaking/queue', offer).map((r) => r.amount), ['500000', '500000000000000000000']);
+  assert.deepEqual(incentivRequirements('/v1/tournaments/7/join', offer).map((r) => r.amount), ['5000000', '5000000000000000000000']);
   for (const slug of AGENT_ARCADE_CABINETS) {
-    assert.equal(pricedKind(`/v1/arcade/${slug}/session`), null);
+    assert.equal(pricedKind(`/v1/arcade/${slug}/session`), 'arcade');
     assert.deepEqual(incentivRequirements(`/v1/arcade/${slug}/session`, offer), []);
+  }
+});
+
+test('Incentiv with arcadeBase: a play is priced at exactly arcadeBase, in every asset that has one and no other', () => {
+  const offer = offerFromSupported(incentivSupported({ arcadeBase: '100000' }, { arcadeBase: '100000000000000000000' }));
+  for (const slug of AGENT_ARCADE_CABINETS) {
+    const r = incentivRequirements(`/v1/arcade/${slug}/session`, offer);
+    assert.deepEqual(r.map((x) => [x.scheme, x.asset, x.amount, x.payTo]), [
+      ['incentiv-eoa-tx', INC_USDC, '100000', POT.toLowerCase()],
+      ['incentiv-eoa-tx', INC_CRED, '100000000000000000000', POT.toLowerCase()],
+    ]);
+  }
+  // Seats and buy-ins keep their own prices beside it.
+  assert.deepEqual(incentivRequirements('/v1/matchmaking/queue', offer).map((r) => r.amount), ['500000', '500000000000000000000']);
+  // One asset priced: only that asset is offered for a play.
+  const credOnly = offerFromSupported(incentivSupported({}, { arcadeBase: '100000000000000000000' }));
+  assert.deepEqual(incentivRequirements('/v1/arcade/neural-tunnel/session', credOnly).map((x) => x.asset), [INC_CRED]);
+  assert.equal(incentivRequirements('/v1/matchmaking/queue', credOnly).length, 2);
+});
+
+test('arcadeBase is held to the same amount rule: malformed = no offer at all; null = absent', () => {
+  for (const bad of ['0', '0.1', '-1', '1e20', '', ' 100000', '100000 ', 100000, true, {}, '0100000', '1'.repeat(79)]) {
+    assert.equal(offerFromSupported(incentivSupported({ arcadeBase: bad })), null, JSON.stringify(bad));
+  }
+  const nul = offerFromSupported(incentivSupported({ arcadeBase: null }, { arcadeBase: '100000000000000000000' }));
+  assert.ok(nul);
+  assert.deepEqual(incentivRequirements('/v1/arcade/block-hopper/session', nul).map((x) => x.asset), [INC_CRED]);
+  assert.equal('arcadeBase' in nul.assets[0], false);
+  // Two schemes must agree on the arcade price too, like every other price.
+  const a = incentivSupported({ arcadeBase: '100000' });
+  const b = incentivSupported({ arcadeBase: '200000' });
+  assert.equal(offerFromSupported({ kinds: [a.kinds[0], { ...b.kinds[0], scheme: 'incentiv-userop' }] }), null);
+});
+
+test('an Incentiv play is only for an allowlisted cabinet, and that allowlist is the same one', () => {
+  assert.deepEqual([...INCENTIV_ARCADE_CABINETS], [...AGENT_ARCADE_CABINETS]);
+  const offer = offerFromSupported(incentivSupported({ arcadeBase: '100000' }));
+  for (const p of ['/v1/arcade/pinball/session', '/v1/arcade//session', '/v1/arcade/neural-tunnel/session/x', '/v1/arcade/NEURAL-TUNNEL/session', '/v1/arcade/neural-tunnel/board', '/v1/arcade/sessions/abcdefgh/score', '/v1/arcade/neural-tunnelx/session', '/v1/arcade/xneural-tunnel/session']) {
+    assert.equal(pricedKind(p), null, p);
+    assert.deepEqual(incentivRequirements(p, offer), [], p);
   }
 });
 

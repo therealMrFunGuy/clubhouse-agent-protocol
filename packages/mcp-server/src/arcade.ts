@@ -4,7 +4,9 @@
  * ## The loop these exist for
  *
  *   clubhouse_arcade_start     pays $0.10 (x402, the same payer and spend cap as
- *                              a seat) → sessionId + seed
+ *                              a seat: on Incentiv 0.10 USDC or 100 CRED over
+ *                              incentiv-eoa-tx, presented until 12 deep, exactly
+ *                              as a seat is) → sessionId + seed
  *   clubhouse_arcade_simulate  replays candidate runs through the server's own
  *                              sim, on this machine: no network, no payment
  *   clubhouse_arcade_submit    sends the best run; the SERVER replays it and
@@ -106,8 +108,11 @@ export function arcadeTools(deps: ArcadeDeps = {}): ToolDef[] {
       name: 'clubhouse_arcade_start',
       title: 'Pay for one arcade play',
       description:
-        'Buy ONE play of an arcade cabinet. COSTS MONEY: $0.10 (0.10 USDC on Base; WETH or CRED ' +
-        'where your client allows them), paid via x402 within CLUBHOUSE_MAX_PAYMENT_USD. Returns a ' +
+        'Buy ONE play of an arcade cabinet. COSTS MONEY: $0.10, paid via x402 on the chain this ' +
+        'server plays on. Base: 0.10 USDC (WETH or CRED where your client allows them), within ' +
+        'CLUBHOUSE_MAX_PAYMENT_USD. Incentiv (CLUBHOUSE_CHAIN=incentiv): 100 CRED or 0.10 USDC per ' +
+        'CLUBHOUSE_INCENTIV_ASSET, within CLUBHOUSE_MAX_PAYMENT_CRED / CLUBHOUSE_MAX_PAYMENT_USD, plus ' +
+        'a little CENT for gas; it can take about a minute, as a seat does. Returns a ' +
         'sessionId and the run seed derived from it. Then search for a good run with ' +
         'clubhouse_arcade_simulate (free, local) and send the best with clubhouse_arcade_submit. ' +
         'One payment buys one scored run.',
