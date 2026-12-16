@@ -42,17 +42,31 @@ export const INCENTIV_ENTRY_POINT = '0x3eC61c5633BBD7Afa9144C6610930489736a72d4'
 /**
  * What a 402 may offer on Incentiv — read from the ORIGIN, never hard-coded here
  * (review L-5). The origin facilitator's `supported` (chainId incentiv) lists, per
- * scheme it accepts, `extra: { payTo, assets: [{address, seatBase, tournamentBase}] }`
- * straight from its asset registry, so the gateway's prices and the origin's price
- * check are one number and cannot drift. Only the schemes the origin lists are
- * offered: today `incentiv-eoa-tx` alone (review H-2 — a smart-account seat could not
- * sign its moves).
+ * scheme it accepts, `extra: { payTo, assets: [{address, seatBase, tournamentBase,
+ * arcadeBase?}] }` straight from its asset registry, so the gateway's prices and the
+ * origin's price check are one number and cannot drift. Only the schemes the origin
+ * lists are offered: today `incentiv-eoa-tx` alone (review H-2 — a smart-account seat
+ * could not sign its moves).
+ *
+ * `arcadeBase` is OPTIONAL, per asset: the price of one agent arcade play. An origin
+ * from before arcade plays were sold on Incentiv sends none, and its offer still sells
+ * seats and tournaments exactly as before; it just sells no arcade play. An asset
+ * without one is never offered for a play — never at a seat price, never at a guess.
  */
 export interface IncentivOffer {
   payTo: string;
   schemes: Array<(typeof INCENTIV_SCHEMES)[number]>;
-  assets: Array<{ address: string; seatBase: string; tournamentBase: string }>;
+  assets: Array<{ address: string; seatBase: string; tournamentBase: string; arcadeBase?: string }>;
 }
+
+/**
+ * Arcade cabinets an Incentiv play may be bought for. MUST equal
+ * AGENT_ARCADE_CABINETS in pricedRoutes.ts (and ARCADE_CABINETS in x402.ts); a copy
+ * rather than an import because this file has no relative value imports (see the
+ * header). The arcadeRoutes suite asserts the three agree.
+ */
+export const INCENTIV_ARCADE_CABINETS = ['neural-tunnel', 'block-hopper'] as const;
+const ARCADE_SESSION = new RegExp(`^/v1/arcade/(?:${INCENTIV_ARCADE_CABINETS.join('|')})/session$`);
 
 const AMOUNT = /^[1-9][0-9]{0,77}$/;
 const ADDR = /^0x[0-9a-fA-F]{40}$/;
@@ -69,7 +83,14 @@ export function offerFromSupported(supported: unknown): IncentivOffer | null {
     const p = k.extra?.payTo;
     const list = k.extra?.assets;
     if (typeof p !== 'string' || !ADDR.test(p) || !Array.isArray(list)) return null;
-    const read = list.map((x: any) => ({ address: x?.address, seatBase: x?.seatBase, tournamentBase: x?.tournamentBase }));
+    const read = list.map((x: any) => ({
+      address: x?.address, seatBase: x?.seatBase, tournamentBase: x?.tournamentBase,
+      // The arcade price is kept ONLY when it is a decimal string of base units held
+      // to the same rule as every other price. Absent, null or malformed, this asset
+      // sells no arcade play: a price we cannot read is never priced or guessed, and
+      // it costs only the play — the seat and buy-in prices beside it still sell.
+      ...(typeof x?.arcadeBase === 'string' && AMOUNT.test(x.arcadeBase) ? { arcadeBase: x.arcadeBase } : {}),
+    }));
     if (!read.length || read.some((x: any) => typeof x.address !== 'string' || !ADDR.test(x.address) || !AMOUNT.test(String(x.seatBase)) || !AMOUNT.test(String(x.tournamentBase)))) return null;
     // Every scheme must describe the SAME pot and prices; disagreement is refused, not merged.
     if (payTo !== null && (payTo !== p.toLowerCase() || JSON.stringify(assets) !== JSON.stringify(read))) return null;
@@ -96,19 +117,29 @@ export function incentivEnabled(env: { INCENTIV_X402?: string }): boolean {
 }
 
 /** Which price a paid path is sold at, or null for a path this rail does not sell. */
-export function pricedKind(path: string): 'seat' | 'tournament' | null {
+export function pricedKind(path: string): 'seat' | 'tournament' | 'arcade' | null {
   if (path === '/v1/matchmaking/queue') return 'seat';
   // A plain positive integer id only: the gateway never prices an id that cannot exist.
   if (/^\/v1\/tournaments\/[1-9][0-9]{0,15}\/join$/.test(path)) return 'tournament';
+  // One agent arcade play, allowlisted cabinets only.
+  if (ARCADE_SESSION.test(path)) return 'arcade';
   return null;
+}
+
+/** The price of `kind` in one asset of the offer, or null when that asset does not sell it. */
+function priceOf(kind: 'seat' | 'tournament' | 'arcade', a: IncentivOffer['assets'][number]): string | null {
+  if (kind === 'seat') return a.seatBase;
+  if (kind === 'tournament') return a.tournamentBase;
+  return a.arcadeBase ?? null;
 }
 
 /**
  * Every Incentiv requirement a 402 for `path` offers: each admissible asset × each
  * scheme the origin accepts. `admissible` (addresses) comes from the origin's admission
  * dry-run for a tournament (only the buy-in token it really takes); a seat takes every
- * asset. `paymentFlow: upfront`: the seat is only served after the payment settles
- * (SPEC 2.4) — stricter here: 12 confirmations.
+ * asset; an arcade play takes every asset the origin prices one in (`arcadeBase`), and
+ * none at all from an origin that prices none. `paymentFlow: upfront`: the seat is
+ * only served after the payment settles (SPEC 2.4) — stricter here: 12 confirmations.
  */
 export function incentivRequirements(path: string, offer: IncentivOffer | null, admissible?: string[]): IncentivRequirement[] {
   const kind = pricedKind(path);
@@ -117,12 +148,14 @@ export function incentivRequirements(path: string, offer: IncentivOffer | null, 
   const out: IncentivRequirement[] = [];
   for (const a of offer.assets) {
     if (allow && !allow.has(a.address.toLowerCase())) continue;
+    const amount = priceOf(kind, a);
+    if (amount === null) continue;
     for (const scheme of offer.schemes) {
       out.push({
         scheme,
         network: INCENTIV_NETWORK,
         asset: a.address,
-        amount: kind === 'seat' ? a.seatBase : a.tournamentBase,
+        amount,
         payTo: offer.payTo,
         maxTimeoutSeconds: 120,
         extra: scheme === 'incentiv-userop'
@@ -330,8 +363,12 @@ export async function handleIncentivPaid(
   };
 
   const offer = await deps.offer();
-  if (!offer || !pricedKind(path)) return refuse({ error: 'Incentiv payments are not accepted on this route' });
-  const requirement = presentedRequirement(decoded.accepted, incentivRequirements(path, offer));
+  // No requirement at all for this path today (an origin that prices no arcade play):
+  // refused HERE, before verify — so before the origin could ever broadcast a payment
+  // for something this rail does not sell.
+  const offered = offer && pricedKind(path) ? incentivRequirements(path, offer) : [];
+  if (!offered.length) return refuse({ error: 'Incentiv payments are not accepted on this route' });
+  const requirement = presentedRequirement(decoded.accepted, offered);
   if (!requirement) return refuse({ error: 'The payment does not name a usable Incentiv requirement' });
 
   const rawBody = await request.text();

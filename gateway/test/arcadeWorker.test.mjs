@@ -201,6 +201,20 @@ test('a signed submission is forwarded as the signer, with the exact bytes, and 
   assert.ok(envelopeVerifies(c));
 });
 
+test('a run for a play bought on Incentiv names its chain inside the signed path, and reaches Incentiv', async () => {
+  reset(() => ({ json: { score: 10 } }));
+  const res = await worker.fetch(await signedRequest('POST', `${SCORE_PATH}?chain=incentiv`, REPLAY), ENV);
+  assert.equal(res.status, 200);
+  const c = origin.calls[0];
+  assert.equal(c.path + c.search, `/api/internal/agent/v1/arcade/sessions/${SESSION}/score?chain=incentiv`);
+  assert.equal(c.headers['x-chain-id'], 'incentiv');
+  assert.ok(envelopeVerifies(c));
+  // An unknown chain is refused at the edge.
+  reset(() => ({ json: {} }));
+  assert.equal((await worker.fetch(await signedRequest('POST', `${SCORE_PATH}?chain=solana`, REPLAY), ENV)).status, 400);
+  assert.equal(origin.calls.length, 0);
+});
+
 test('a 425 "not plausible yet" survives the hop with its retryAfterSec and Retry-After', async () => {
   reset(() => ({ status: 425, json: { error: 'Too early', retryAfterSec: 42 }, headers: { 'retry-after': '42' } }));
   const res = await worker.fetch(await signedRequest('POST', SCORE_PATH, REPLAY), ENV);
@@ -326,10 +340,10 @@ test('a play the origin refuses is never settled', async () => {
   assert.deepEqual(order, ['/facilitator/verify', '/arcade/block-hopper/session']);
 });
 
-test('with Incentiv switched on, a play is still offered on the primary network only', async () => {
-  // Production runs INCENTIV_X402=1. The origin's Incentiv offer carries seat
-  // and buy-in prices, not an arcade price, so offering a play there would sell
-  // it at the seat price.
+test('with Incentiv switched on and an origin that prices no Incentiv play, a play is offered on the primary network only', async () => {
+  // Production runs INCENTIV_X402=1. This stub origin's facilitator offers no
+  // Incentiv kind at all, so there is no arcade price on Incentiv to sell at;
+  // arcadeIncentivWorker.test.mjs drives the origin that adds one.
   reset((c) => facilitatorAnswers(c) ?? { status: 500, json: { error: 'unexpected origin call' } });
   const res = await worker.fetch(
     new Request('https://agents.goclubhouse.io/v1/arcade/neural-tunnel/session', { method: 'POST' }),
@@ -339,5 +353,6 @@ test('with Incentiv switched on, a play is still offered on the primary network 
   const challenge = JSON.parse(Buffer.from(res.headers.get('payment-required'), 'base64').toString('utf8'));
   assert.ok(challenge.accepts.length > 0);
   for (const a of challenge.accepts) assert.equal(a.network, 'eip155:8453');
-  assert.deepEqual(origin.calls.filter((c) => /incentiv|admit/.test(c.path + c.body)), []);
+  // A play is never put through the tournament admission dry-run.
+  assert.deepEqual(origin.calls.filter((c) => /admit/.test(c.path)), []);
 });

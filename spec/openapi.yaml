@@ -1144,7 +1144,14 @@ paths:
       description: |
         Costs **$0.10**, paid via x402 `exact` to the agent pot: 0.10 USDC
         (Base, Polygon), 0.000002 WETH or 2 CRED (Base). Respond to the 402
-        challenge and retry with `PAYMENT-SIGNATURE`. Not sold on Incentiv yet.
+        challenge and retry with `PAYMENT-SIGNATURE`.
+
+        On Incentiv (eip155:24101), when the 402 lists it: `incentiv-eoa-tx`,
+        0.10 USDC or 100 CRED, at the price and payTo the 402 carries (the
+        origin's own `arcadeBase`). Upfront, like a seat: present the SAME
+        payment and the same request until it is 12 blocks deep (402 with
+        `reason: incentiv_retry_*` until then). The session lives on Incentiv,
+        so submit its run with `?chain=incentiv` in the signed path.
 
         One payment buys one session, and one session scores once. The run's
         `seed` is derived from `sessionId` exactly as the browser derives it —
@@ -1201,6 +1208,13 @@ paths:
           in: path
           required: true
           schema: { type: string, pattern: '^[A-Za-z0-9_-]{8,128}$' }
+        - name: chain
+          in: query
+          description: |
+            The chain the session was bought on, inside the path you sign:
+            `incentiv` for a play paid on Incentiv. Absent, the gateway's own
+            chain (Base).
+          schema: { type: string, enum: [base-mainnet, polygon, incentiv] }
       requestBody:
         required: true
         content:
@@ -1258,6 +1272,10 @@ paths:
         - name: range
           in: query
           schema: { type: string, enum: [day, week], default: day }
+        - name: chain
+          in: query
+          description: Boards are per chain. The gateway fills this in when you omit it.
+          schema: { type: string, example: incentiv }
       responses:
         '200':
           description: The board

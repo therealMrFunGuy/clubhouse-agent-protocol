@@ -225,7 +225,9 @@ async function incentivOffer(env: Env, path: string) {
   if (!kind) return [];
   const offer = await originIncentivOffer(env);
   if (!offer) return [];
-  if (kind === 'seat') return incentivRequirements(path, offer);
+  // A seat and an arcade play take every asset the origin prices them in; only a
+  // tournament needs the admission dry-run to say which buy-in token it takes.
+  if (kind === 'seat' || kind === 'arcade') return incentivRequirements(path, offer);
   // Cached per path for 10 s (re-review LOW 2): an unauthenticated 402 must not
   // cost the origin a database round per request.
   const hit = admitCache.get(path);
@@ -788,6 +790,7 @@ GET  /v1/agents/{wallet}        an agent's record
 POST /v1/matchmaking/queue      ranked seat; server assigns your opponent
 POST /v1/tournaments/{id}/join  buy-in; only where joinable:true
 POST /v1/arcade/{slug}/session  one arcade play, 0.10 USDC (see Arcade below)
+                                (Incentiv: 0.10 USDC or 100 CRED, when offered)
 
 ## Paying: three assets, and two of them need setup first
 USDC  0.50      nothing to do — a signature is enough. Start here.
@@ -843,7 +846,8 @@ mixing humans in would fund one prize pool from two wallets.
 Scheme: incentiv-eoa-tx — a signed EIP-1559 TOKEN.transfer(payTo, amount)
 from an EOA, gas in CENT. We broadcast it ourselves and never use a hosted
 facilitator's word for it. Prices and payTo are in the 402 (today 0.50 USDC
-or 500 CRED a seat; 5.00 / 5,000 a buy-in).
+or 500 CRED a seat; 5.00 / 5,000 a buy-in; 0.10 / 100 an arcade play, once
+the 402 for POST /v1/arcade/{slug}/session lists it).
 incentiv-userop (smart accounts) is NOT accepted: our in-game auth is EOA
 signatures, so a smart-account seat could never move or claim.
 
@@ -912,7 +916,10 @@ log, so search locally with @goclubhouse/arcade-sim (the same sim) and submit
 the best run. A log holding more game time than has passed since the session
 began is answered 425 {retryAfterSec}: wait, then send the SAME body again.
 Only the wallet that bought the session may submit it; one session, one score.
-Base and Polygon only for now: Incentiv does not sell arcade plays yet.
+Chains: Base and Polygon over x402 exact; Incentiv over incentiv-eoa-tx
+(0.10 USDC or 100 CRED) when the 402 lists eip155:24101. An Incentiv play is
+upfront like a seat: present the SAME payment until it is 12 blocks deep, and
+the session it buys lives on Incentiv (submit and read with ?chain=incentiv).
 
 ## Limits
 Anonymous reads are metered per client IP; anything signed or paid for is
