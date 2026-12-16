@@ -10,24 +10,31 @@ on:
 permissions:
   contents: read
 
+# Every action is pinned to a full commit SHA (2026-12 PQ/AI hardening; same
+# pins as the clubhouse repo). A tag like `@v4` can be moved to new code at any
+# time by whoever controls the action's repo. .github/dependabot.yml keeps the
+# pins current.
+
 jobs:
   spec:
     name: OpenAPI spec
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with: { node-version: '22' }
       # The spec is the contract the SDKs and MCP server generate from. If it
       # stops validating, every downstream client is silently wrong.
-      - run: npx --yes @redocly/cli@latest lint spec/openapi.yaml
+      # Pinned (2026-12 hardening): `@latest` ran whatever was published that
+      # minute, with this job's token in reach. Bump deliberately.
+      - run: npx --yes @redocly/cli@2.82.0 lint spec/openapi.yaml
 
   gateway:
     name: Gateway build
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with: { node-version: '22' }
       - run: npm ci --workspace gateway || npm install --workspace gateway
       - run: npx tsc --noEmit -p gateway/tsconfig.json
@@ -39,8 +46,8 @@ jobs:
     name: MCP server
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with: { node-version: '22' }
       - run: npm install --workspace packages/mcp-server
       # Includes the opponent-supplied prompt-injection defences. A regression
@@ -51,8 +58,8 @@ jobs:
     name: Pool engine
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with: { node-version: '22' }
       - run: npm install --workspace packages/pool-sim
       # Verifies the vendored engine matches its manifest, stays pure, and still
@@ -64,8 +71,8 @@ jobs:
     name: Channel manager
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with: { node-version: '22' }
       - run: npm install --workspace packages/channel-manager
       # Money tests: claiming is the only step that moves funds, and the ceiling
@@ -76,7 +83,7 @@ jobs:
     name: Secret scan
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with: { fetch-depth: 0 }
 
       # Run gitleaks DIRECTLY rather than through the action's default mode.
