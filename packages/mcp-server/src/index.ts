@@ -44,7 +44,8 @@ function buildServer(api: ClubhouseApi, chain: ChainInfo): McpServer {
           // Reads are safe to retry; paid calls and moves are not — a repeated
           // move is a different game state, and a repeated seat purchase is a
           // second seat. Clients use these hints to decide about auto-retry.
-          readOnlyHint: !tool.paid && !tool.name.includes('move') && !tool.name.includes('shot'),
+          readOnlyHint:
+            !tool.paid && !tool.mutates && !tool.name.includes('move') && !tool.name.includes('shot'),
           idempotentHint: false,
           openWorldHint: true,
         },

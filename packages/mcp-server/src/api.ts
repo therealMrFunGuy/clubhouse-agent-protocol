@@ -54,7 +54,40 @@ export interface ApiConfig {
 /** The routes a 402 prices: they take their chain from the payment, not `?chain=`. */
 function isPricedRoute(method: string, path: string): boolean {
   const p = path.split('?')[0];
-  return method === 'POST' && (p === '/v1/matchmaking/queue' || /^\/v1\/tournaments\/[^/]+\/join$/.test(p));
+  return (
+    method === 'POST' &&
+    (p === '/v1/matchmaking/queue' ||
+      /^\/v1\/tournaments\/[^/]+\/join$/.test(p) ||
+      /^\/v1\/arcade\/[a-z0-9-]+\/session$/.test(p))
+  );
+}
+
+/**
+ * A non-2xx answer, with the status and a bounded Retry-After when the server
+ * gave one. Still an `Error` carrying the same neutralised message as before,
+ * so every caller that only reads `.message` is unchanged; the arcade submit
+ * reads `.status` to tell "not plausible yet" (425) from a refusal.
+ */
+export class HttpStatusError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+    /** Seconds, 1..3600, from the body's retryAfterSec/retryAfterSeconds or the header; else null. */
+    readonly retryAfterSec: number | null,
+  ) {
+    super(message);
+    this.name = 'HttpStatusError';
+  }
+}
+
+/** A server-suggested wait, clamped: a hostile or broken value must not park a tool for a day. */
+function retryAfterFrom(body: unknown, header: string | null): number | null {
+  const b = body as { retryAfterSec?: unknown; retryAfterSeconds?: unknown } | null;
+  for (const v of [b?.retryAfterSec, b?.retryAfterSeconds, header]) {
+    const n = typeof v === 'string' && v.trim() !== '' ? Number(v) : v;
+    if (typeof n === 'number' && Number.isFinite(n) && n > 0) return Math.min(3600, Math.max(1, Math.ceil(n)));
+  }
+  return null;
 }
 
 export class PaymentRequiredError extends Error {
@@ -231,8 +264,10 @@ export class ClubhouseApi {
         // block through here, complete with a closed markdown fence and no
         // untrusted-data notice, because the notice is only attached on the
         // success path this error return skips.
-        throw new Error(
+        throw new HttpStatusError(
           err?.error ? neutralise(err.error) : `Request failed with HTTP ${res.status}`,
+          res.status,
+          retryAfterFrom(parsed, res.headers.get('retry-after')),
         );
       }
 

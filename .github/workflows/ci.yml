@@ -60,6 +60,20 @@ jobs:
       # locally would disagree with the server — the package's whole premise.
       - run: npm --workspace packages/pool-sim run test
 
+  arcade-sim:
+    name: Arcade sims
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: '22' }
+      - run: npm install --workspace packages/arcade-sim
+      # Same premise as pool-sim: the vendored sims must match their manifest,
+      # stay pure, and replay the app's own verifier fixtures to the scores the
+      # server recorded. A failure means an agent's local search would be
+      # scored differently by the server.
+      - run: npm --workspace packages/arcade-sim run test
+
   channel-manager:
     name: Channel manager
     runs-on: ubuntu-latest

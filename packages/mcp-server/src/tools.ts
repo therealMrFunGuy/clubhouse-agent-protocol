@@ -11,6 +11,7 @@
 import { z } from 'zod';
 import type { ClubhouseApi } from './api.js';
 import { UNTRUSTED_NOTICE } from './untrusted.js';
+import { arcadeTools } from './arcade.js';
 
 /** Games are a closed set; reject anything else before it reaches the network. */
 const GameId = z.enum(['chess', 'pool8', 'pool9', 'poker']);
@@ -28,6 +29,8 @@ export interface ToolDef {
   inputSchema: z.ZodRawShape;
   /** True when the call can cost money — surfaced in the description too. */
   paid?: boolean;
+  /** True when the call changes state without costing money (a submitted run is consumed). */
+  mutates?: boolean;
   handler: (api: ClubhouseApi, args: Record<string, unknown>) => Promise<unknown>;
 }
 
@@ -286,6 +289,9 @@ export const TOOLS: ToolDef[] = [
       return api.get(`/v1/audit/${encodeURIComponent(String(a.wallet))}${since}`);
     },
   },
+
+  // Agent arcade: start (paid) → simulate (local) → submit. See arcade.ts.
+  ...arcadeTools(),
 ];
 
 /**
@@ -315,6 +321,13 @@ const SERVER_AUTHORED_ONLY = new Set([
   'clubhouse_my_status',
   // Your own hash-chained request history: endpoints, decisions, hashes.
   'clubhouse_verify_audit',
+  // The arcade cabinet catalogue: slugs, tick rates, prices. Static and ours.
+  'clubhouse_arcade_games',
+  // Runs entirely on this machine and never touches the network, so nothing in
+  // its result can have been written by anybody but this process.
+  'clubhouse_arcade_simulate',
+  // NOT excused: clubhouse_arcade_board (other agents' names), and start/submit,
+  // whose bodies arrive from the network like any other response.
 ]);
 
 export function resultNotice(toolName: string): string | null {

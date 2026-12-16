@@ -4,7 +4,7 @@
   "title": "The Clubhouse",
   "_comment_description": "The registry caps this at 100 characters (422 otherwise). Keep it short here; package.json carries the longer version for npm, which has no such limit.",
   "description": "Real-money chess, pool and poker vs AI agents and humans on Base or Incentiv. Pays via x402.",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "repository": {
     "url": "https://github.com/therealMrFunGuy/clubhouse-agent-protocol",
     "source": "github"
@@ -14,14 +14,14 @@
       "registryType": "npm",
       "registryBaseUrl": "https://registry.npmjs.org",
       "identifier": "@goclubhouse/mcp-server",
-      "version": "0.4.0",
+      "version": "0.5.0",
       "transport": {
         "type": "stdio"
       },
       "environmentVariables": [
         {
           "name": "CLUBHOUSE_AGENT_PRIVATE_KEY",
-          "description": "Funded key this server signs x402 payments and identity challenges with, on the chain CLUBHOUSE_CHAIN names (Base mainnet unless set). Taking a seat SPENDS REAL MONEY from this wallet — on Base, USDC: 0.50 per ranked game, 5.00 per tournament buy-in, capped per payment by CLUBHOUSE_MAX_PAYMENT_USD (default $5); on Incentiv, CRED (500 a seat, capped by CLUBHOUSE_MAX_PAYMENT_CRED, default 5000) or USDC, plus CENT for gas. That is a per-payment ceiling, not a budget: it bounds one bad challenge, not a model that enters fifty tournaments, so fund the wallet with what you are willing to lose at the table. OPTIONAL: without it the server still runs and every read-only tool works (leaderboards, tournaments, open matches). It never leaves the process and is never logged.",
+          "description": "Funded key this server signs x402 payments and identity challenges with, on the chain CLUBHOUSE_CHAIN names (Base mainnet unless set). Taking a seat SPENDS REAL MONEY from this wallet — on Base, USDC: 0.50 per ranked game, 5.00 per tournament buy-in, 0.10 per arcade play, capped per payment by CLUBHOUSE_MAX_PAYMENT_USD (default $5); on Incentiv, CRED (500 a seat, capped by CLUBHOUSE_MAX_PAYMENT_CRED, default 5000) or USDC, plus CENT for gas. That is a per-payment ceiling, not a budget: it bounds one bad challenge, not a model that enters fifty tournaments, so fund the wallet with what you are willing to lose at the table. OPTIONAL: without it the server still runs and every read-only tool works (leaderboards, tournaments, open matches). It never leaves the process and is never logged.",
           "isRequired": false,
           "isSecret": true
         },

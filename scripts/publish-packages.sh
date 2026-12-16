@@ -58,10 +58,11 @@ if ! npm whoami >/dev/null 2>&1; then
 fi
 echo "npm user: $(npm whoami)"
 
-# Order matters: pool-sim and channel-manager are standalone, mcp-server is the
-# one agents are told to install, so it goes last — if an earlier publish fails,
-# the entry point is not yet advertising a half-published set.
-for pkg in pool-sim channel-manager mcp-server; do
+# Order matters: pool-sim, arcade-sim and channel-manager are standalone, and
+# mcp-server DEPENDS on arcade-sim, so arcade-sim must be on the registry first.
+# mcp-server is the one agents are told to install, so it goes last — if an
+# earlier publish fails, the entry point is not yet advertising a half-published set.
+for pkg in pool-sim arcade-sim channel-manager mcp-server; do
   dir="packages/$pkg"
   name=$(node -p "require('./$dir/package.json').name")
   version=$(node -p "require('./$dir/package.json').version")

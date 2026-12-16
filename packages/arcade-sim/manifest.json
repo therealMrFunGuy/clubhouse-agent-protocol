@@ -1,0 +1,94 @@
+{
+  "source": "lib/arcade",
+  "coreCommit": "9eeed48f9bed6adc7b55404499841fdeccba3847",
+  "files": {
+    "pinball/sim/detMath.ts": {
+      "coreSha256": "b72c4b6ceec3945d7a11c9f26084a55ef1d2aa12f98acdf417b7dc88d261e4ab",
+      "sha256": "b72c4b6ceec3945d7a11c9f26084a55ef1d2aa12f98acdf417b7dc88d261e4ab",
+      "lines": 78
+    },
+    "pinball/sim/prng.ts": {
+      "coreSha256": "3e2151154f3cf69d4983c58ec830040492d5f34dcb9e08a4ad66cb04315872a2",
+      "sha256": "3e2151154f3cf69d4983c58ec830040492d5f34dcb9e08a4ad66cb04315872a2",
+      "lines": 32
+    },
+    "pinball/sim/inputLog.ts": {
+      "coreSha256": "a2f3b7b2456689f87032dff44b7c8bbcac6c08a68846b2afe894843e5030b00c",
+      "sha256": "a2f3b7b2456689f87032dff44b7c8bbcac6c08a68846b2afe894843e5030b00c",
+      "lines": 164
+    },
+    "replay/kit/detMath.ts": {
+      "coreSha256": "86137f5433cac2a11997802f7a1fab16c32457da52f94f941e411e89d5f0c8a8",
+      "sha256": "4d648c1f90e951f218a1d930584bd7714694a27c4296e96e4144dcd7cfbcb300",
+      "lines": 56
+    },
+    "replay/kit/engine.ts": {
+      "coreSha256": "e54885c3c8fd6a07125c3cee111898d8058aba370ab04d99baef01d6c341f16c",
+      "sha256": "f2a869ca62e4a8c7d93cfebc24660284407f16c8d8914ebab255dee4c72b3dfd",
+      "lines": 125
+    },
+    "replay/kit/eventLog.ts": {
+      "coreSha256": "6b2b99404b0dae75b1092a53786863834e7cfea5238d29ccfffb5adcc72ffae4",
+      "sha256": "6b2b99404b0dae75b1092a53786863834e7cfea5238d29ccfffb5adcc72ffae4",
+      "lines": 142
+    },
+    "replay/kit/verifier.ts": {
+      "coreSha256": "064886995c7b90270eac44e352a373559d374eb62739739c7578b2d3673cdb21",
+      "sha256": "aaa1c299b924736add76d56ded0e53bddd3a26dbfbbf16d49be66a5048de7a3d",
+      "lines": 180
+    },
+    "neuralTunnel/sim/tunnel.ts": {
+      "coreSha256": "e5dcd0ad6cff245ab14394be36dfd0d51b7dba9c08ffc1cf1322a169ef969b82",
+      "sha256": "2be2ea52c31bd620568392743ad4e45023cb97b8cd07dbd64e3b3894aea5cce6",
+      "lines": 487
+    },
+    "neuralTunnel/sim/seed.ts": {
+      "coreSha256": "e0ea11e844fb5cb4ba567bf9975ec794e1cdc4c9ec5cde0e8400be1f4e666662",
+      "sha256": "020f8086e7b9321e15535a7d14a6b91911c61bd7ab6bfafe203ffa40a3481803",
+      "lines": 8
+    },
+    "neuralTunnel/sim/index.ts": {
+      "coreSha256": "951259897941dff837517854ae646bcfd3fd91c727aecd00474927f718070ff0",
+      "sha256": "0dec00ff59226d454761cd23c409dbe5d0a5dad4d75ad5ab81c1af42920abb10",
+      "lines": 4
+    },
+    "neuralTunnel/engine.ts": {
+      "coreSha256": "015ebd82b1e0507f40859819ccf550637f8eba9450a5ec6559d873d8075730ce",
+      "sha256": "fa838a04b8f92669d3194468b84db8d4c3498a4ed5b9a7e3e1f9af1699416c5b",
+      "lines": 16
+    },
+    "blockHopper/sim/geometry.ts": {
+      "coreSha256": "12683a09624c1b484667372681b1253f5e012f1b9b147d7bb1290a023f1e6838",
+      "sha256": "12683a09624c1b484667372681b1253f5e012f1b9b147d7bb1290a023f1e6838",
+      "lines": 65
+    },
+    "blockHopper/sim/hopper.ts": {
+      "coreSha256": "8d5a634d02cad405495791e989191a88219e275ada943ee213bc1e7fb86444a5",
+      "sha256": "4db1ccea62049c50302a3b403a22c6e14dba7f3d91bd48332517b42ef327c742",
+      "lines": 475
+    },
+    "blockHopper/sim/seed.ts": {
+      "coreSha256": "1f68c2666971c8eb0da6007483afad49d4b21d07e50fce903ea991d840dd6d50",
+      "sha256": "85fe0d579cd754796ab2b29b0618c64229acb203ebd2d651ba6c3bf86a630cf5",
+      "lines": 8
+    },
+    "blockHopper/sim/index.ts": {
+      "coreSha256": "dc98029280d6660d2683b59a3621e3e1fe97b2a390df166de2c01da1c8949a46",
+      "sha256": "6bbf0b227265dcb6d9d122d2f91af308d5d3eaef19a07932890611f22d668a20",
+      "lines": 5
+    },
+    "blockHopper/engine.ts": {
+      "coreSha256": "be7eb37c5c7b2def3b488b67d0769e9bb1230142fc4aca324b8f8aa339ffdb7e",
+      "sha256": "3f83d3b52781c370202150e3d624ff00cc4ea33062b5843df4de7ef93518122b",
+      "lines": 17
+    }
+  },
+  "fixtures": {
+    "neural-tunnel.golden.json": "7d34d7a0d1ced0a6107a794d96149ec4ce1964f11ba9daad4e1be903d30fadee",
+    "block-hopper.golden.json": "de87d71bb5dfe31d8b999d733b057e838fd3bfc106d38991cd141137dc04a0aa",
+    "neural-tunnel.browser.json": "2f4c93dae389a6c3d7f11626fe3e2d9442f943f47b958f78f47b932604400e4a",
+    "neural-tunnel-new-look.browser.json": "3daa684131c357a7be95fd3f0677652e98779259d4bcf8f794bb9dd17e9fc7b2",
+    "block-hopper.browser.json": "606bab50a966649539878349c760147bb97ff3e4a35520c29393a4ed100fb89e",
+    "block-hopper-new-look.browser.json": "50798878a2b12a3a85654a3440cd9935aa1618651b2a7c977752ea01020b7bc4"
+  }
+}
