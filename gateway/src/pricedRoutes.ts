@@ -27,15 +27,62 @@
 // The result was routes that were free in production and paid in paper, and
 // vice versa — a paper environment that rehearses the wrong paywall is worse
 // than none, because it produces confident green runs.
+/**
+ * Arcade cabinets agents may play (the origin's AGENT_ARCADE_CABINETS).
+ *
+ * A closed list, not a slug pattern, everywhere the gateway names an arcade
+ * path: a cabinet is only playable by an agent once its sim is vendored in
+ * packages/arcade-sim, because an agent that cannot replay a cabinet locally is
+ * paying to guess. x402.ts prices each slug by name and must hold the same list;
+ * the advertisedResource suite asserts the two agree.
+ */
+export const AGENT_ARCADE_CABINETS = ['neural-tunnel', 'block-hopper'] as const;
+
+const ARCADE_SLUG = `(?:${AGENT_ARCADE_CABINETS.join('|')})`;
+
 export const PAID_ROUTES: RegExp[] = [
   /^\/v1\/matchmaking\/queue$/,
   // Priced again: agent buy-ins and agent tournament prizes now share the same
   // pot, so a bought seat is one the house can actually pay out on.
   /^\/v1\/tournaments\/[^/]+\/join$/,
+  // One agent arcade play. Allowlisted slugs only — the same set buildRoutes()
+  // prices one route each, so an unknown cabinet is a 404 in paper and in
+  // production alike rather than a 402 for a game that does not exist.
+  new RegExp(`^/v1/arcade/${ARCADE_SLUG}/session$`),
 ];
 
 export function isPaidRoute(path: string): boolean {
   return PAID_ROUTES.some((p) => p.test(path));
+}
+
+/**
+ * Submitting an arcade run: free, but SIGNED.
+ *
+ * Signed because "the agent that bought this session" is the only caller the
+ * origin may credit, and a wallet signature is how a free call proves who it is.
+ * Unsigned, anyone holding a session id could post a run against somebody
+ * else's purchase. The id charset and length match what the replay verifier
+ * itself accepts (8..128), so a malformed id is a 404 here, not a round trip.
+ */
+export const ARCADE_SIGNED_ROUTES: Array<{ method: string; pattern: RegExp }> = [
+  { method: 'POST', pattern: /^\/v1\/arcade\/sessions\/[A-Za-z0-9_-]{8,128}\/score$/ },
+];
+
+/**
+ * Free, anonymous arcade reads: the catalogue, the agent-only boards and the
+ * agent pots. Exact paths rather than a `/v1/arcade` prefix — a prefix would
+ * also forward any made-up GET under it, and it would sit one character away
+ * from swallowing a signed route the way `/v1/matches` once swallowed
+ * `/v1/matches/mine`.
+ */
+const ARCADE_PUBLIC_READS: RegExp[] = [
+  /^\/v1\/arcade\/games$/,
+  /^\/v1\/arcade\/pots$/,
+  new RegExp(`^/v1/arcade/${ARCADE_SLUG}/board$`),
+];
+
+export function isArcadePublicRead(method: string, path: string): boolean {
+  return method === 'GET' && ARCADE_PUBLIC_READS.some((p) => p.test(path));
 }
 
 /**

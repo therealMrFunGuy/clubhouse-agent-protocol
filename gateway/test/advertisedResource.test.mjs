@@ -37,8 +37,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { buildRoutes } from '../src/x402.ts';
-import { isPaidRoute, allowedMethodsFor } from '../src/pricedRoutes.ts';
+import { buildRoutes, ARCADE_CABINETS } from '../src/x402.ts';
+import { isPaidRoute, allowedMethodsFor, PAID_ROUTES, AGENT_ARCADE_CABINETS } from '../src/pricedRoutes.ts';
 
 const routes = buildRoutes({
   AGENT_POT_ADDRESS: '0x000000000000000000000000000000000000dEaD',
@@ -106,5 +106,49 @@ test('an unknown path still 404s — 405 must not swallow genuine misses', () =>
   // exists. Only paths we actually price may answer 405.
   for (const path of ['/v1/matchmaking', '/v1/nope', '/v1/tournaments/1', '/', '/v1/games']) {
     assert.equal(allowedMethodsFor('GET', path), null, `${path} should not claim to exist`);
+  }
+});
+
+// ── Parity: what x402 prices and what PAID_ROUTES names are the same set ──
+
+
+/** `POST /v1/tournaments/*\/join` → a concrete path x402 would price. */
+const concreteFromKey = (key) => key.replace(/^POST /, '').replace(/\*/g, 'sample');
+
+test('every route buildRoutes prices is a PAID_ROUTE, and every PAID_ROUTE is priced', () => {
+  // Both directions, because each direction is a different outage: a priced
+  // route missing from PAID_ROUTES is paid in production and 404 in paper; a
+  // PAID_ROUTE x402 does not price is a paper paywall production lacks.
+  const keys = Object.keys(routes);
+  for (const key of keys) {
+    assert.ok(isPaidRoute(concreteFromKey(key)), `${key} is priced by x402 but not in PAID_ROUTES`);
+  }
+  for (const re of PAID_ROUTES) {
+    assert.ok(
+      keys.some((k) => re.test(concreteFromKey(k))),
+      `${re} is in PAID_ROUTES but buildRoutes() prices nothing it matches`,
+    );
+  }
+});
+
+test('the arcade cabinet allowlist is the same in both places, and each cabinet is priced', () => {
+  assert.deepEqual([...ARCADE_CABINETS], [...AGENT_ARCADE_CABINETS]);
+  for (const slug of AGENT_ARCADE_CABINETS) {
+    assert.ok(routes[`POST /v1/arcade/${slug}/session`], `${slug} has no priced session route`);
+    assert.ok(isPaidRoute(`/v1/arcade/${slug}/session`));
+  }
+});
+
+test('an arcade cabinet agents may not play is not priced anywhere', () => {
+  for (const path of ['/v1/arcade/pinball/session', '/v1/arcade//session', '/v1/arcade/neural-tunnel/session/x', '/v1/arcade/NEURAL-TUNNEL/session']) {
+    assert.equal(isPaidRoute(path), false, path);
+    assert.equal(allowedMethodsFor('GET', path), null, path);
+  }
+  assert.equal(Object.keys(routes).some((k) => k.includes('*') && k.includes('arcade')), false, 'no wildcard arcade route');
+});
+
+test('a wrong method on an arcade play is 405', () => {
+  for (const slug of AGENT_ARCADE_CABINETS) {
+    assert.deepEqual(allowedMethodsFor('GET', `/v1/arcade/${slug}/session`), ['POST']);
   }
 });

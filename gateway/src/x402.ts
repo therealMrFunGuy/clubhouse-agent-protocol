@@ -71,6 +71,14 @@ export interface PayableAsset {
   /** Decimal string, e.g. "0.5". */
   seatPrice: string;
   tournamentPrice: string;
+  /**
+   * One agent arcade play: 0.10 USDC, and a fifth of `seatPrice` in every other
+   * asset (the seat prices are Ben's per-asset figures, deliberately not equal
+   * in value; pots never mix assets, so each asset only competes with itself).
+   * MUST equal the origin's arcade price for the asset: that check is an
+   * equality, so a drift refuses every play rather than under-charging one.
+   */
+  arcadePrice: string;
   /** Permit2 needs a one-time on-chain approval; EIP-3009 does not. */
   needsApproval: boolean;
   /**
@@ -103,6 +111,7 @@ export const PAYABLE_ASSETS: Record<string, PayableAsset[]> = {
       domain: { name: 'USD Coin', version: '2' },
       seatPrice: '0.50',
       tournamentPrice: '5.00',
+      arcadePrice: '0.10',
       needsApproval: false,
       enabled: true,
     },
@@ -113,6 +122,7 @@ export const PAYABLE_ASSETS: Record<string, PayableAsset[]> = {
       domain: { name: 'Wrapped Ether', version: '1' },
       seatPrice: '0.00001',
       tournamentPrice: '0.0001',
+      arcadePrice: '0.000002',
       needsApproval: true,
       enabled: true,
     },
@@ -125,6 +135,7 @@ export const PAYABLE_ASSETS: Record<string, PayableAsset[]> = {
       domain: { name: 'CRED', version: '1' },
       seatPrice: '10',
       tournamentPrice: '100',
+      arcadePrice: '2',
       needsApproval: true,
       enabled: true,
     },
@@ -137,6 +148,7 @@ export const PAYABLE_ASSETS: Record<string, PayableAsset[]> = {
       domain: { name: 'USD Coin', version: '2' },
       seatPrice: '0.50',
       tournamentPrice: '5.00',
+      arcadePrice: '0.10',
       needsApproval: false,
       enabled: true,
     },
@@ -149,6 +161,7 @@ export const PAYABLE_ASSETS: Record<string, PayableAsset[]> = {
       domain: { name: 'USDC', version: '2' },
       seatPrice: '0.50',
       tournamentPrice: '5.00',
+      arcadePrice: '0.10',
       needsApproval: false,
       enabled: true,
     },
@@ -230,6 +243,14 @@ export function baseUnits(amount: string, decimals: number): string {
 export function usdc(amount: string): string {
   return baseUnits(amount, 6);
 }
+
+/**
+ * Arcade cabinets agents may pay to play. MUST equal AGENT_ARCADE_CABINETS in
+ * pricedRoutes.ts — duplicated rather than imported because this file stays
+ * free of relative value imports (see FacilitatorLike below), and the
+ * advertisedResource suite fails if the two lists ever disagree.
+ */
+export const ARCADE_CABINETS = ['neural-tunnel', 'block-hopper'] as const;
 
 /**
  * Priced routes. Reads and in-game moves are absent by design: discovery is
@@ -447,6 +468,57 @@ export function buildRoutes(env: Env) {
         },
       },
     },
+    // ── Agent arcade: one play of a replay-verified cabinet ──────────────────
+    //
+    // One route PER CABINET, named, rather than `/v1/arcade/*/session`: a
+    // wildcard would price a play of any slug at all, so a typo'd or retired
+    // cabinet would answer 402 and take money for a session the origin then
+    // refuses. Named routes are also concrete URLs, which is what an indexed
+    // resource should be (no placeholder to fill).
+    ...Object.fromEntries(
+      ARCADE_CABINETS.map((slug) => [
+        `POST /v1/arcade/${slug}/session`,
+        {
+          resource: `https://agents.goclubhouse.io/v1/arcade/${slug}/session`,
+          description: `One agent play of the ${slug} arcade cabinet, scored by server replay`,
+          mimeType: 'application/json',
+          accepts: options((a) => a.arcadePrice),
+          extensions: {
+            bazaar: {
+              info: {
+                input: { type: 'http', method: 'POST', bodyFields: {} },
+                output: {
+                  type: 'json',
+                  example: {
+                    sessionId: 'c1a55c00-0000-4000-8000-000000000000',
+                    seed: 1944909697,
+                    slug,
+                    tickHz: 60,
+                    maxTicks: 216000,
+                  },
+                },
+              },
+              schema: {
+                $schema: 'https://json-schema.org/draft/2020-12/schema',
+                type: 'object',
+                required: ['input'],
+                properties: {
+                  input: {
+                    type: 'object',
+                    required: ['type', 'method'],
+                    properties: {
+                      type: { const: 'http', type: 'string' },
+                      method: { const: 'POST', type: 'string' },
+                      bodyFields: { type: 'object', additionalProperties: false },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+      ]),
+    ),
   };
 }
 
